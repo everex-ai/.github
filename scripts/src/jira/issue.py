@@ -14,11 +14,13 @@ from src.common.github import Summary
 from src.common.io import load_json
 from src.constant.check import (
     ALL_DOC_CHECKS,
+    CHECK_CRITERIA,
     CHECK_NAMES,
     DECISION_KO,
     DOC_CHECKS,
     NO_VERDICT_KO,
     REVIEW_OUTPUT_FILES_KO,
+    SCRIPT_CRITERIA,
     SECTION_NOTE,
     SOURCE_KO,
     STATE_NOTE,
@@ -56,7 +58,17 @@ from src.jira.slack import (
     token_expiry_text,
     weekly_lines,
 )
-from src.jira.verdict import check_label, check_t8, doc_requests, last_check, recheck_verdict, validate_verdict
+from src.jira.verdict import (
+    apply_criteria_results,
+    check_ref,
+    check_t8,
+    criterion,
+    doc_requests,
+    last_check,
+    r2_link_failed,
+    recheck_verdict,
+    validate_verdict,
+)
 from src.jira.wiki import set_section, strip_claude_header
 
 
@@ -113,6 +125,24 @@ def record_failed_run(j: Jira, d: Path, out_dir: Path, mode: str, summ: Summary)
         j.prop_set(d.name, prop)
     except JiraError as e:
         summ.extra.append(f"- {d.name}: 실행 기록(runs) 저장 실패: {str(e)[:160]}")
+
+
+def criteria_fails(checks: list[dict]) -> list[tuple[str, str]]:
+    """하위 기준 판정으로 계산한 결과가 fail이라 통과를 보류로 바꾸는 검사.
+
+    대상은 B3, B4, I3(결과가 fail인 검사)와 R2의 link 하위 기준(결과마다 확인 링크)이 fail인 검사다.
+
+    Args:
+        checks: 검수 comment의 검사 표에 들어가는 검사 결과 목록. result는 criteria에서 계산한 값이다.
+
+    Returns:
+        (검사 ID, 안내 문장에 넣을 문구) 목록. 검사 ID는 B3, B4, I3, R2 순서다.
+    """
+    out = [(cid, check_ref(cid)) for cid in ("B3", "B4", "I3") if last_check(checks, cid).get("result") == "fail"]
+    link = dict(CHECK_CRITERIA["R2"])["link"]
+    if r2_link_failed(last_check(checks, "R2")):
+        out.append(("R2", f"{check_ref('R2')}의 {link}"))
+    return out
 
 
 def apply_issue(j: Jira, d: Path, out_dir: Path, mode: str, gate: bool, lead: str, summ: Summary) -> dict | None:
@@ -175,6 +205,9 @@ def apply_issue(j: Jira, d: Path, out_dir: Path, mode: str, gate: bool, lead: st
         record_failed_run(j, d, out_dir, mode, summ)
         return {"key": key, "title": issue.get("summary") or "", "url": issue.get("url") or "", "reason": err}
 
+    # CI agent가 판단하는 검사의 result는 하위 기준 판정(criteria)으로 다시 계산한다. 이후 모든 소비자(검수 결과 재결정,
+    # 검사 표, 문서화 리뷰, Slack)가 계산한 값을 쓰도록 검증 직후 한 번만 덮어쓴다
+    apply_criteria_results(verdict["checks"])
     v = orig_v = verdict["verdict"]
     notes = []
     changes: list[str] = []  # 검수 결과를 바꾼 이유. notes에도 같은 순서로 들어간다
@@ -183,13 +216,17 @@ def apply_issue(j: Jira, d: Path, out_dir: Path, mode: str, gate: bool, lead: st
     expected, items, extra = pre.get("expected", []), verdict["items"], verdict["extra"]
     # 스크립트가 계산한 검사(precheck.json)는 Claude가 옮겨 적은 값보다 우선한다. 판정도 그 규칙에 맞춘다
     script_checks = {cid: c for cid, c in pre.get("checks", {}).items() if c.get("result") in ("pass", "fail", "n/a")}
-    checks = [c for c in checks if c["id"] not in script_checks] + [
-        {"id": cid, **c} for cid, c in script_checks.items()
-    ]
+    # CI agent가 스크립트 검사(SCRIPT_CRITERIA)에 criteria를 적어도 검사 표에 쓰지 않는다. result를 다시 계산하지 않아
+    # 결과 칸과 하위 기준 줄이 어긋날 수 있기 때문이다(precheck의 I1이 unknown이라 CI agent의 I1이 남는 경우)
+    checks = [
+        {k: x for k, x in c.items() if not (k == "criteria" and c["id"] in SCRIPT_CRITERIA)}
+        for c in checks
+        if c["id"] not in script_checks
+    ] + [{"id": cid, **c} for cid, c in script_checks.items()]
     if mode == "review":
         if script_checks.get("A2", {}).get("result") == "fail" and v != "escalate":
             changes.append(
-                f"{check_label('A2')} 결과에 따라 {VERDICT_KO[v]}에서 검토 요청으로 바꿈: 마지막 request 전환(담당자가 완료를 요청해 ticket을 ready-to-done 상태로 보내는 Jira 전환) 이후 완료 기준이 바뀜"
+                f"{check_ref('A2')} 결과에 따라 {VERDICT_KO[v]}에서 검토 요청으로 바꿈: 마지막 request 전환(담당자가 완료를 요청해 ticket을 ready-to-done 상태로 보내는 Jira 전환) 이후 완료 기준이 바뀜"
             )
             notes.append(changes[-1])
             slack_changes.append(SLACK_A2_CHANGED)
@@ -202,10 +239,18 @@ def apply_issue(j: Jira, d: Path, out_dir: Path, mode: str, gate: bool, lead: st
             ]
         ):
             changes.append(
-                f"스크립트 검사에 보완 필요 항목이 있어 통과에서 보류로 바꿈: {', '.join(check_label(cid) for cid in fails)}"
+                f"스크립트 검사에 보완 필요 항목이 있어 통과에서 보류로 바꿈: {', '.join(check_ref(cid) for cid in fails)}"
             )
             notes.append(changes[-1])
             slack_changes += [SLACK_CHECK_FIX.format(name=CHECK_NAMES[cid]) for cid in fails]
+            v = "fix"
+        # 하위 기준 판정으로 계산한 결과가 fail인데 CI agent가 통과로 정하면 검사 표와 어긋나므로 보류로 바꾼다
+        if v == "pass" and (crit_fails := criteria_fails(checks)):
+            changes.append(
+                f"검사 결과에 보완 필요 항목이 있어 통과에서 보류로 바꿈: {', '.join(text for _, text in crit_fails)}"
+            )
+            notes.append(changes[-1])
+            slack_changes += [SLACK_CHECK_FIX.format(name=CHECK_NAMES[cid]) for cid, _ in crit_fails]
             v = "fix"
     # T3: Claude가 낸 items의 번호가 예상 산출물 번호(1..n)와 1:1인지 (Task)
     # 검수에서는 어긋나면 검토 요청으로 바꾸고, F3 정리는 판정이 없으므로 결과 산출물을 갱신하지 않는다
@@ -216,24 +261,24 @@ def apply_issue(j: Jira, d: Path, out_dir: Path, mode: str, gate: bool, lead: st
         items_ok = not want or want == got
     if mode == "digest" and not items_ok:
         notes.append(
-            f"{check_label('T3')} 결과에 따라 결과 산출물은 갱신하지 않음: 예상 산출물과 결과의 번호가 맞지 않음"
+            f"{check_ref('T3')} 결과에 따라 결과 산출물은 갱신하지 않음: 예상 산출물과 결과의 번호가 맞지 않음"
         )
     if mode == "review" and itype == "Task":
         if not want:
             checks.append({"id": "T3", "result": "n/a", "detail": "예상 산출물이 없어 대응할 수 없음"})
         elif want == got:
-            checks.append({"id": "T3", "result": "pass", "detail": f"예상 산출물 {len(want)}개에 결과가 모두 대응함"})
-        else:
+            t3_detail = f"예상 산출물 {len(want)}개에 결과가 모두 대응함"
             checks.append(
-                {
-                    "id": "T3",
-                    "result": "fail",
-                    "detail": f"예상 산출물 번호({', '.join(want)})와 CI agent 출력 번호({', '.join(got)})가 다름. CI agent 출력 오류로 간주해 검토 요청",
-                }
+                {"id": "T3", "result": "pass", "detail": t3_detail, "criteria": [criterion("match", True, t3_detail)]}
+            )
+        else:
+            t3_detail = f"예상 산출물 번호({', '.join(want)})와 CI agent 출력 번호({', '.join(got)})가 다름. CI agent 출력 오류로 간주해 검토 요청"
+            checks.append(
+                {"id": "T3", "result": "fail", "detail": t3_detail, "criteria": [criterion("match", False, t3_detail)]}
             )
             if v != "escalate":  # 이미 검토 요청이면 바뀌지 않으므로 바꾼 이유를 적지 않는다(검사 표에는 남음)
                 changes.append(
-                    f"{check_label('T3')} 결과에 따라 {VERDICT_KO[v]}에서 검토 요청으로 바꿈: 예상 산출물과 결과 산출물의 번호가 맞지 않음"
+                    f"{check_ref('T3')} 결과에 따라 {VERDICT_KO[v]}에서 검토 요청으로 바꿈: 예상 산출물과 결과 산출물의 번호가 맞지 않음"
                 )
                 notes.append(changes[-1])
                 slack_changes.append(SLACK_T3_CHANGED)
@@ -253,14 +298,14 @@ def apply_issue(j: Jira, d: Path, out_dir: Path, mode: str, gate: bool, lead: st
             doc_checks.append(check_t8(expected, items, extra))
         missing = [cid for cid in type_doc_checks if cid not in {c["id"] for c in doc_checks}]
         if missing:
-            notes.append(f"문서화 리뷰 항목 누락: {', '.join(check_label(cid) for cid in missing)}")
+            notes.append(f"문서화 리뷰 항목 누락: {', '.join(check_ref(cid) for cid in missing)}")
         doc_fails = [c["id"] for c in doc_checks if c["result"] == "fail"]
         if gate:
             checks += doc_checks
             requests += [r for r in doc_requests(doc_checks, feedback) if r not in requests]
             if doc_fails and v == "pass":
                 changes.append(
-                    f"문서화 리뷰에 보완 필요 항목이 있어 통과에서 보류로 바꿈: {', '.join(check_label(cid) for cid in doc_fails)}"
+                    f"문서화 리뷰에 보완 필요 항목이 있어 통과에서 보류로 바꿈: {', '.join(check_ref(cid) for cid in doc_fails)}"
                 )
                 notes.append(changes[-1])
                 slack_changes += [SLACK_CHECK_FIX.format(name=CHECK_NAMES[cid]) for cid in doc_fails]
@@ -330,7 +375,6 @@ def apply_issue(j: Jira, d: Path, out_dir: Path, mode: str, gate: bool, lead: st
             summary,
             requests,
             notes,
-            feedback if gate else None,
             verdict.get("attachments"),
         )  # 게이트 모드에서만 검수 표에 문서화 리뷰 항목이 들어간다
         if v == "escalate" and lead and f"[~accountid:{lead}]" not in text:
@@ -345,7 +389,7 @@ def apply_issue(j: Jira, d: Path, out_dir: Path, mode: str, gate: bool, lead: st
         cid, issue_url = (posted or {}).get("id"), issue.get("url") or ""
         comment_link = f"{issue_url}?focusedCommentId={cid}" if cid and issue_url else ""
         if doc_checks and not gate:
-            summ.extra += doc_review_md(key, doc_checks, feedback)
+            summ.extra += doc_review_md(key, doc_checks)
             try:
                 j.add_comment(
                     key, sanitize_mentions(agent_comment(doc_review_comment(doc_checks, feedback, lead)), allowed)

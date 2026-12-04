@@ -208,7 +208,7 @@ def review_slack_reasons(
     1. 스크립트가 검수 결과를 바꾼 이유의 짧은 꼴(change_points).
     2. Task이고 예상 산출물이 있으면 달성 요약 줄(deliverables_summary).
     3. CI agent가 적은 요점(agent_points). 남은 줄 수와 SLACK_AGENT_POINTS 중 작은 수까지 적는다.
-       비어 있고 검수 결과가 보류이면 실패한 담당자 검사마다 "<검사 이름> 보완 필요"를 대신 적는다.
+       비어 있고 검수 결과가 보류이면 실패한 담당자 검사마다 "보완 필요: <검사 이름>"을 대신 적는다.
     4. R4 결과가 늦게 기록(late)이면 SLACK_LATE_STOP. CI agent는 이 문구를 적지 않으므로 1, 2보다 먼저 자리를 남긴다.
 
     Args:

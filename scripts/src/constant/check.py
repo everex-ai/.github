@@ -35,36 +35,123 @@ SOURCE_KO = {
 # 검사 항목의 표시 순서와 이름. Jira comment의 검사 표는 항상 이 순서로, 이 이름으로 나간다 (ID는 괄호로 덧붙인다).
 # 정의는 prompts/review.md와 prompts/types/<work type>/review.md의 검사 항목 표와 같다(A1, A3는 docs/jira-doc-agent/README.md의 "스크립트가 계산하는 값" 절).
 CHECK_NAMES = {
-    "T1": "예상 산출물 작성",
-    "T2": "진행 배경 작성",
-    "T3": "예상 산출물과 결과 산출물의 1:1 대응",
-    "T4": "진행 배경 충실도",
-    "T5": "예상 산출물 분할 단위",
-    "T6": "진행 기록 comment",
-    "T7": "sub-task 기록",
-    "T8": "초과 달성·미달성 사유",
-    "T9": "진행 배경부터 결과 산출물까지의 연결",
-    "B1": "기본 정보와 문제(As-Is) 작성, 첨부 파일",
-    "B2": "개선(To-Be) 작성",
-    "B3": "원인과 해결의 근거 링크",
-    "B4": "To-Be 동작 확인 comment",
-    "B5": "문제(As-Is) 재현 정보",
-    "B6": "원인 분석 기록",
-    "B7": "해결 확인 기록",
-    "I1": "이슈 유형 선택",
-    "I2": "이슈 내용 작성",
-    "I3": "대응 결과의 근거",
-    "I4": "이슈 내용 충실도",
-    "I5": "논의와 결정 기록",
-    "R2": "1년 뒤에도 이해 가능한 기록",
-    "R3": "개조식 작성",
-    "R4": "stop 사유 comment",
-    "R5": "첨부 파일에 대한 설명",
+    "T1": "예상 산출물을 작성했는가",
+    "T2": "진행 배경을 작성했는가",
+    "T3": "예상 산출물마다 결과가 대응하는가",
+    "T4": "진행 배경을 구체적으로 작성했는가",
+    "T5": "예상 산출물 항목마다 결과가 하나인가",
+    "T6": "진행 중 결과와 판단을 comment로 남겼는가",
+    "T7": "sub-task마다 목적과 결과를 기록했는가",
+    "T8": "미달성·초과 달성 항목에 사유가 있는가",
+    "T9": "진행 배경의 목적이 예상 산출물과 결과로 이어지는가",
+    "B1": "기본 정보와 문제(As-Is)를 작성하고 파일을 첨부했는가",
+    "B2": "개선(To-Be)을 작성했는가",
+    "B3": "원인과 해결에 근거가 있는가",
+    "B4": "To-Be 동작을 확인한 comment가 있는가",
+    "B5": "다른 사람이 재현할 수 있게 문제를 작성했는가",
+    "B6": "원인을 찾은 과정을 기록했는가",
+    "B7": "해결을 확인한 방법을 기록했는가",
+    "I1": "이슈 유형을 선택했는가",
+    "I2": "이슈 내용을 작성했는가",
+    "I3": "대응 결과에 근거가 있는가",
+    "I4": "이슈를 제기한 이유와 결정할 것을 작성했는가",
+    "I5": "검토한 대안과 결정 이유를 기록했는가",
+    "R2": "1년 뒤에도 이해할 수 있게 기록했는가",
+    "R3": "개조식으로 작성했는가",
+    "R4": "stop 사유를 comment로 남겼는가",
+    "R5": "첨부 파일마다 설명을 적었는가",
     "A1": "영업일 기준 5일 이상 활동 없음",
-    "A2": "완료 기준의 사후 변경",
+    "A2": "request 전환 뒤 완료 기준을 바꾸지 않았는가",
     "A3": "ready-to-done 영업일 기준 3일 이상 대기",
 }
 CHECK_ORDER = {cid: i for i, cid in enumerate(CHECK_NAMES)}
+# CI agent가 판단하는 검사의 하위 기준: 검사 ID -> ((하위 기준 키, 하위 기준 이름), ...). 순서가 검사 표 내용 칸의 줄 순서다.
+# 정의는 prompts/review.md와 prompts/types/<work type>/review.md의 하위 기준표와 같다(tests/jira/test_check_criteria.py가 확인).
+# R5는 첨부별 줄(ATTACHMENT_LINE)을 쓰므로 여기에 없다. 스크립트가 계산하는 검사(T1, T2, T3, T8, R4, A2, B1, B2, I1, I2)의
+# 하위 기준은 SCRIPT_CRITERIA에 있다
+CHECK_CRITERIA: dict[str, tuple[tuple[str, str], ...]] = {
+    "T4": (
+        ("why", "이 일을 하는 이유"),
+        ("target", "작업 대상"),
+        ("context", "관련 문서나 선행 ticket 링크"),
+    ),
+    "T5": (
+        ("single", "항목마다 결과 하나"),
+        ("done", "끝났다고 판단할 기준"),
+    ),
+    "T6": (
+        ("interim", "작업 중 결과나 판단을 적은 사람 comment"),
+        ("timing", "작업 기간 중 나눠 남긴 사람 comment"),
+        ("change", "방향을 바꾼 이유"),
+    ),
+    "T7": (
+        ("purpose", "무엇을 왜 하는지"),
+        ("result", "끝난 sub-task의 결과 기록"),
+    ),
+    "T9": (
+        ("plan", "예상 산출물이 배경의 목적에 맞음"),
+        ("trail", "작업 중 사람 comment가 어느 예상 산출물의 작업인지 보임"),
+        ("answer", "결과가 배경의 목적을 이룸"),
+    ),
+    "B3": (
+        ("cause", "원인의 근거 링크"),
+        ("fix", "해결의 근거 링크나 배포 정보"),
+    ),
+    "B4": (("confirm", "해결 뒤 사람이 남긴 확인 comment"),),
+    "B5": (
+        ("steps", "재현 절차"),
+        ("condition", "발생 조건"),
+        ("frequency", "발생 빈도"),
+    ),
+    "B6": (("process", "원인을 찾은 과정(로그, 재현 결과)"),),
+    "B7": (
+        ("env", "반영 버전과 환경"),
+        ("method", "To-Be 동작 확인 방법"),
+    ),
+    "I3": (
+        ("result", "대응 결과(수용, 반려, 이관)와 이유"),
+        ("evidence", "결정을 적은 comment 링크"),
+    ),
+    "I4": (
+        ("why", "이슈를 제기한 이유"),
+        ("decide", "결정이 필요한 것"),
+    ),
+    "I5": (
+        ("options", "검토한 대안이나 의견"),
+        ("reason", "결정 이유"),
+    ),
+    "R2": (
+        ("why", "배경에 적힌 이유"),
+        ("link", "결과마다 확인 링크"),
+        ("decision", "결정 이유 comment"),
+    ),
+    "R3": (("human", "담당자가 작성한 description과 comment"),),
+}
+# 스크립트가 계산하는 검사의 하위 기준. 꼴은 CHECK_CRITERIA와 같다. 각 검사의 criteria(항목마다 key, met, note)는 검사 함수가 만들고
+# (src/jira/precheck/template.py, src/jira/precheck/history.py, src/jira/verdict.py의 check_t8, src/jira/issue.py의 apply_issue),
+# result는 계산하던 그대로이고 하위 기준의 met와 어긋나지 않는다. 검사 전체가 n/a이거나 I1이 unknown이면 criteria를 넣지 않는다.
+# CI agent 출력의 검증과 result 재계산(verdict.py의 validate_verdict, apply_criteria_results)은 CHECK_CRITERIA의 검사만 대상으로 한다
+SCRIPT_CRITERIA: dict[str, tuple[tuple[str, str], ...]] = {
+    "T1": (("items", "예상 산출물 항목"),),
+    "T2": (("lines", "진행 배경 내용"),),
+    "T3": (("match", "예상 산출물과 결과의 번호 대응"),),
+    "T8": (
+        ("miss", "미달성 항목의 사유"),
+        ("extra", "초과 달성 항목의 사유"),
+    ),
+    "B1": (
+        ("info", "기본 정보 항목"),
+        ("problem", "문제(As-Is) 내용"),
+        ("attachment", "첨부 파일"),
+    ),
+    "B2": (("tobe", "개선(To-Be) 내용"),),
+    "I1": (("kind", "이슈 유형 선택"),),
+    "I2": (("body", "이슈 내용"),),
+    "R4": (("reason", "stop 사유 comment"),),
+    "A2": (("unchanged", "완료 기준 유지"),),
+}
+CRITERIA_MARK = {"pass": "✅", "fail": "❌", "n/a": "➖"}  # 하위 기준 판정(met)의 표시
+CRITERIA_LINE = "{mark} {name}: {note}"  # 검사 표 내용 칸의 하위 기준 한 줄
 RESULT_KO = {
     "pass": "✅ 만족",
     "fail": "❌ 보완 필요",

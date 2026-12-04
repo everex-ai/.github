@@ -114,6 +114,12 @@ Jira ticket의 결과 문서를 작성하고 검수한다.
     - A3: ready-to-done에 영업일 기준 3일 이상 머묾
     - 계산 세부는 "스크립트가 계산하는 값" 절에 있다.
 - 검사 결과 값: 만족, 보완 필요, 해당 없음(`scripts/src/constant/check.py`의 `RESULT_KO`)
+- 하위 기준: CI agent 검사마다 정한 판정 기준(`scripts/src/constant/check.py`의 `CHECK_CRITERIA`)
+  - 예: T4(진행 배경을 구체적으로 작성했는가)의 하위 기준은 "이 일을 하는 이유", "작업 대상", "관련 문서나 선행 ticket 링크"다.
+  - CI agent는 하위 기준마다 pass, fail, n/a(해당 없음)와 짧은 note(판정 근거 메모)를 낸다.
+    - 근거: `schemas/agent-output.json`의 `checks[].criteria`
+  - CI agent 검사의 검사 결과는 apply.py가 하위 기준 판정에서 계산한다(`scripts/src/jira/verdict.py`의 `criteria_result`).
+    - fail이 하나라도 있으면 보완 필요, 모두 n/a이면 해당 없음, 그 밖에는 만족이다.
 - 검수 결과: 통과, 검토 요청, 보류
   - 세부는 "검수 결과와 ticket 상태 전환" 절에 있다.
 - 누락 알림: 기록 누락을 담당자나 팀장에게 알리는 알림
@@ -328,7 +334,7 @@ request 전환부터 ticket 갱신까지 아래 단계가 차례로 실행된다
   - 읽은 첨부는 그 첨부의 설명과 함께 근거로 사용한다.
   - 영상은 장면만 판단하고, 소리와 움직임은 판단하지 않는다.
 - 검수 모드의 CI agent는 공통 검사 R5로 첨부의 설명을 검사한다.
-  - R5의 이름: 첨부 파일에 대한 설명
+  - R5의 이름: 첨부 파일마다 설명을 적었는가
   - 설명 기준: 첨부마다 설명이 있다.
   - 내용 기준: 설명이 CI agent가 읽은 첨부 내용과 맞는다.
   - CI agent는 첨부마다 두 기준의 결과를 판정 객체의 `attachments`에 적는다.
@@ -399,13 +405,17 @@ apply.py는 CI agent가 정한 검수 결과를 다시 정한다.
 
 - 모든 work type에 적용하는 규칙은 아래와 같다(`scripts/src/jira/issue.py`의 `apply_issue`).
   - 스크립트 검사 결과가 CI agent의 값보다 우선한다.
-  - 완료 기준의 사후 변경 (A2)이 보완 필요이면 검토 요청으로 바꾼다.
+  - A2(request 전환 뒤 완료 기준을 바꾸지 않았는가)가 보완 필요이면 검토 요청으로 바꾼다.
     - A2는 Task와 Bug만 계산한다(`scripts/src/jira/precheck/run.py`의 `run_issue_dir`).
   - 아래 검사 중 보완 필요가 있으면 통과를 보류로 바꾼다.
     - T1, T2, B1, B2, I1, I2, R4
+  - 아래 CI agent 검사의 검사 결과가 보완 필요이면 통과를 보류로 바꾼다(`criteria_fails`).
+    - B3, B4, I3, R2의 link 하위 기준(결과마다 확인 링크)
+    - CI agent가 하위 기준에 fail을 적고도 검수 결과를 통과로 낸 경우다.
   - 게이트 모드에서 문서화 리뷰에 보완 필요가 있으면 통과를 보류로 바꾼다.
 - Task에만 적용하는 규칙은 아래와 같다.
-  - 예상 산출물과 결과 산출물의 1:1 대응 (T3)이 맞지 않으면 검토 요청으로 바꾼다(`apply_issue`).
+  - T3(예상 산출물마다 결과가 대응하는가)가 보완 필요이면 검토 요청으로 바꾼다(`apply_issue`).
+    - 보완 필요: 예상 산출물 번호와 CI agent가 낸 결과 번호가 다름
   - 미달성 항목이 있으면 `recheck_verdict`가 아래처럼 바꾼다.
     - 검토 요청으로 바꾸는 조건은 아래 셋을 모두 만족할 때다.
       - 미달성 항목마다 담당자의 사유가 있다.
@@ -413,15 +423,15 @@ apply.py는 CI agent가 정한 검수 결과를 다시 정한다.
         - Task의 해당 검사: T1, T2, R2, R4
       - 게이트 모드라면 문서화 리뷰에 보완 필요가 없다.
     - 위 조건을 만족하지 않는데 통과이면 보류로 바꾼다.
-- 아래 검사는 CI agent의 판단을 그대로 사용한다.
+- 아래 검사는 CI agent의 하위 기준 판정을 그대로 사용한다(`scripts/src/jira/verdict.py`의 `apply_criteria_results`).
   - 대상 검사
-    - 원인과 해결의 근거 링크 (B3), To-Be 동작 확인 comment (B4)
-    - 대응 결과의 근거 (I3)
-    - Bug, Issue의 1년 뒤에도 이해 가능한 기록 (R2)
-  - 근거: `scripts/src/jira/issue.py`의 `apply_issue`가 다시 정하는 검사에 없다.
+    - B3(원인과 해결에 근거가 있는가), B4(To-Be 동작을 확인한 comment가 있는가)
+    - I3(대응 결과에 근거가 있는가)
+    - Bug, Issue의 R2(1년 뒤에도 이해할 수 있게 기록했는가)
+  - apply.py는 하위 기준을 다시 판정하지 않고, 하위 기준 판정에서 검사 결과만 계산한다.
 - "근거 부족으로 확인 불가"는 담당자의 사유로 세지 않는다(`scripts/src/jira/verdict.py`의 `owner_reason`).
   - CI agent가 근거를 찾지 못했다는 표시이기 때문이다.
-  - 초과 달성·미달성 사유 (T8) 판정도 같은 기준으로 센다(`scripts/src/jira/verdict.py`의 `check_t8`).
+  - T8(미달성·초과 달성 항목에 사유가 있는가)도 "근거 부족으로 확인 불가"를 사유로 세지 않는다(`scripts/src/jira/verdict.py`의 `check_t8`).
 - 바꾼 이유는 검수 comment의 검수 결과 줄 아래에 적힌다(`scripts/src/jira/comment.py`의 `review_comment`).
 
 ### 보류 뒤 다시 검수받는 방법
@@ -486,7 +496,7 @@ apply.py는 CI agent가 정한 검수 결과를 다시 정한다.
 - apply.py는 기록에 사유가 없으면 검수 모드에서만 "사유 미기재"로 표시한다.
   - 정리 모드에서는 표시하지 않는다.
     - 이유: 진행 중이라 사유가 아직 없을 수 있다.
-  - apply.py는 초과 달성·미달성 사유 (T8) 판정도 검수 모드에서만 한다.
+  - apply.py는 T8 판정도 검수 모드에서만 한다(`scripts/src/jira/issue.py`의 `apply_issue`).
 - F3로 정리하면 회색 안내 줄 끝에 `(F3 정리: Jira ticket 화면의 문서 정리 버튼)`이 붙는다(`scripts/src/jira/issue.py`의 `apply_issue`).
 
 ### 검수 comment
@@ -498,23 +508,37 @@ apply.py는 CI agent가 정한 검수 결과를 다시 정한다.
   3. 달성 요약, 결과 요약, 요청
   4. 검사 표
   5. 멘션: 검토 요청은 팀장, 통과와 보류는 담당자
-- 검사 표는 "예상 산출물 작성 (T1)"처럼 이름과 ID를 함께 표시한다.
+- 검사 표의 검사 열 항목은 "예상 산출물을 작성했는가 (T1)"처럼 질문형 이름과 ID를 함께 표시한다(`scripts/src/jira/verdict.py`의 `check_label`).
   - 순서는 `scripts/src/constant/check.py`의 `CHECK_NAMES` 순서로 고정이다.
 - 결과 칸은 ✅ 만족, ❌ 보완 필요, ➖ 해당 없음 중 하나다(`scripts/src/constant/check.py`의 `RESULT_KO`).
-- 검수 결과를 바꾼 이유에 나오는 검사도 이름과 ID를 함께 표시한다.
-  - 예: "완료 기준의 사후 변경 (A2)"
+- 내용 칸은 검사 종류에 따라 아래와 같다.
+  - CI agent 검사: 하위 기준마다 한 줄이다(`scripts/src/jira/comment.py`의 `criteria_lines`).
+    - 꼴: `{표시} {하위 기준 이름}: {note}`. 표시는 ✅(pass), ❌(fail), ➖(n/a)다.
+    - 예: `❌ 관련 문서나 선행 ticket 링크: 진행 배경에 링크가 없음`
+    - ❌ 줄이 하나라도 있으면 검사 결과가 보완 필요라서, 결과가 ✅ 만족인 행에는 ❌ 줄이 없다("용어" 절의 하위 기준).
+  - 스크립트 검사와 apply.py가 계산하는 검사: CI agent 검사와 같은 꼴로 하위 기준마다 한 줄이다(`criteria_lines`).
+    - 예: B1 칸은 `✅ 기본 정보 항목: …`, `✅ 문제(As-Is) 내용: …`, `✅ 첨부 파일: 1개` 세 줄이다.
+    - 하위 기준 이름: CI agent 검사는 `CHECK_CRITERIA`, 계산하는 검사는 `SCRIPT_CRITERIA`다(`scripts/src/constant/check.py`).
+    - 결과는 하위 기준 줄과 같은 조건으로 계산한다. 그래서 ❌ 줄이 있으면 결과가 보완 필요다.
+    - 검사 전체가 해당 없으면 이유 한 줄이다(`detail`, 예: "stop 이력 없음").
+  - R5: 첨부마다 한 줄("첨부 처리 과정" 절)
+- 검수 결과를 바꾼 이유처럼 문장 안에 나오는 검사는 ID 뒤 괄호에 이름을 적는다(`scripts/src/jira/verdict.py`의 `check_ref`).
+  - 예: "A2(request 전환 뒤 완료 기준을 바꾸지 않았는가)"
 
 ### 문서화 리뷰 comment
 
 - 문서화 리뷰 comment는 관찰 모드의 검수 모드에서만 게시된다(`scripts/src/jira/comment.py`의 `doc_review_comment`).
   - 문서화 리뷰 항목이 하나도 없으면 게시하지 않는다(`scripts/src/jira/issue.py`의 `apply_issue`).
   - Bug와 Issue는 CI agent가 항목을 내지 않으면 이 경우가 된다.
-- 구성은 아래와 같다.
+- 구성은 아래와 같다(`scripts/src/jira/comment.py`의 `doc_review_comment`).
   - 둘째 줄: `문서화 리뷰 결과(관찰 모드):` 뒤에 통과나 보완 필요가 굵게 표시된다.
-  - 문서화 리뷰 항목의 검사 표와 항목별 피드백
+  - 문서화 리뷰 결과표: 문서화 리뷰 항목의 검사 표
+    - 내용 칸은 검수 comment의 CI agent 검사와 같은 하위 기준 줄이다(`criteria_lines`).
     - 항목은 "work type별 동작 흐름" 절의 비교 표에 있다.
   - 담당자에게 보낼 요청 후보
     - 게이트 모드였다면 검수 comment의 요청에 들어갈 문장이다.
+    - CI agent가 보완 필요인 문서화 리뷰 항목마다 한 문장(`feedback[].request`)을 낸다.
+    - 근거: `schemas/agent-output.json`의 `feedback`, `scripts/src/jira/verdict.py`의 `doc_requests`
   - 팀장 멘션
 - Summary 탭에는 문서화 리뷰 결과 제목 줄과 검사 표만 나온다(`scripts/src/jira/comment.py`의 `doc_review_md`).
 - 게이트 모드에서는 이 comment를 게시하지 않는다.
@@ -686,13 +710,13 @@ Bug는 원인과 해결로, Issue는 대응 결과로 판단한다.
 |---|---|---|---|
 | 사람 구역 | 진행 배경, 예상 산출물(담당자) | 기본 정보, 문제(As-Is), 개선(To-Be), 첨부 자료(필수)(제보자) | 이슈 유형, 이슈 내용(제기자) |
 | 완료 판단 기준 | 예상 산출물마다 결과가 있고 모두 달성 | 원인과 해결에 근거 링크가 있고, 해결 뒤 사람이 남긴 To-Be 동작 확인 comment가 있음 | 대응 결과(수용, 반려, 이관 중 하나)와 이유, 근거가 있음 |
-| 스크립트 검사 | T1 예상 산출물 작성, T2 진행 배경 작성, A2(대상: 예상 산출물), R4 | B1 기본 정보와 문제(As-Is) 작성, 첨부 파일, B2 개선(To-Be) 작성, A2(대상: 개선(To-Be)), R4 | I1 이슈 유형 선택, I2 이슈 내용 작성, R4. A2 없음 |
-| CI agent 검사 | R2, R3, R5 | B3 원인과 해결의 근거 링크, B4 To-Be 동작 확인 comment, R2, R3, R5 | I3 대응 결과의 근거, R2, R3, R5. I1은 스크립트가 판단하지 못할 때만 |
-| apply.py가 계산하는 검사 | T3 예상 산출물과 결과 산출물의 1:1 대응, T8 초과 달성·미달성 사유 | 없음 | 없음 |
-| 문서화 리뷰 항목 | T4 진행 배경 충실도, T5 예상 산출물 분할 단위, T6 진행 기록 comment, T7 sub-task 기록, T8 초과 달성·미달성 사유, T9 진행 배경부터 결과 산출물까지의 연결 | B5 문제(As-Is) 재현 정보, B6 원인 분석 기록, B7 해결 확인 기록 | I4 이슈 내용 충실도, I5 논의와 결정 기록 |
+| 스크립트 검사 | T1, T2, A2(대상: 예상 산출물), R4 | B1, B2, A2(대상: 개선(To-Be)), R4 | I1, I2, R4. A2 없음 |
+| CI agent 검사 | R2, R3, R5 | B3, B4, R2, R3, R5 | I3, R2, R3, R5. I1은 스크립트가 판단하지 못할 때만 |
+| apply.py가 계산하는 검사 | T3, T8 | 없음 | 없음 |
+| 문서화 리뷰 항목 | T4, T5, T6, T7, T8, T9 | B5, B6, B7 | I4, I5 |
 | 결과 산출물 구역 | 있음 | 없음 | 없음 |
 | TL;DR | 결과 목록 | `h3. 원인`, `h3. 해결` | 대응 결과 목록 |
-| 보완 필요이면 보류인 검사 | T1, T2, R2의 링크 기준, R4, R5의 설명 기준 | B1, B2, B3, B4, R2의 링크 기준, R4, R5의 설명 기준 | I1, I2, I3, R2의 링크 기준, R4, R5의 설명 기준 |
+| 보완 필요이면 보류인 검사 | T1, T2, R2의 link 하위 기준, R4, R5의 설명 기준 | B1, B2, B3, B4, R2의 link 하위 기준, R4, R5의 설명 기준 | I1, I2, I3, R2의 link 하위 기준, R4, R5의 설명 기준 |
 | 검토 요청이 되는 경우 | 미달성 항목마다 사유가 있음, 예상 산출물이 모호함, A2 보완 필요, T3 불일치, R5 내용 기준 보완 필요(설명 기준 보완 필요가 없을 때) | 원인과 해결이 맞지 않음, 재현 불가로 종료하려 함, A2 보완 필요, R5 내용 기준 보완 필요(설명 기준 보완 필요가 없을 때) | 대응 결과가 comment마다 달라 최종을 알 수 없음, R5 내용 기준 보완 필요(설명 기준 보완 필요가 없을 때) |
 | 지시 파일 | `prompts/types/task/`의 common.md, review.md, digest.md, deliverables.md | `prompts/types/bug/`의 common.md, review.md, digest.md | `prompts/types/issue/`의 common.md, review.md, digest.md |
 
@@ -702,12 +726,16 @@ Bug는 원인과 해결로, Issue는 대응 결과로 판단한다.
   - 스크립트 검사: `scripts/src/jira/precheck/run.py`의 `run_issue_dir`
   - CI agent 검사: `prompts/review.md`의 "공통 검사 항목"
     - work type 검수 파일의 "검사 항목"
+  - apply.py가 계산하는 검사: `scripts/src/jira/issue.py`의 `apply_issue`(T3), `scripts/src/jira/verdict.py`의 `check_t8`(T8)
   - 문서화 리뷰 항목: `scripts/src/constant/check.py`의 `DOC_CHECKS`, `CHECK_NAMES`
+- 표의 검사 ID마다 이름은 `scripts/src/constant/check.py`의 `CHECK_NAMES`에 있다.
+  - 하위 기준과 pass 조건은 `prompts/review.md`와 work type 검수 파일의 하위 기준표에 있다.
   - 보류와 검토 요청: work type 검수 파일의 "검수 결과" 절
-- R2(1년 뒤에도 이해 가능한 기록)의 링크 기준은 근거 링크를 확인한다.
-  - agent 구역의 결과마다 확인 가능한 링크가 있어야 한다.
-- R3는 개조식 작성을 검사한다(`prompts/review.md`의 "공통 검사 항목").
-- R5(첨부 파일에 대한 설명)는 "첨부 처리 과정" 절에서 설명한다.
+- R2(1년 뒤에도 이해할 수 있게 기록했는가)의 link 하위 기준 이름은 "결과마다 확인 링크"다.
+  - pass 조건: agent 구역의 결과마다 확인 링크가 있다(`prompts/review.md`의 R2 하위 기준표).
+- R3(개조식으로 작성했는가)는 담당자가 작성한 description과 comment만 검사한다(`prompts/review.md`의 "공통 검사 항목").
+  - agent 구역은 CI agent 자신의 출력이라 검사하지 않는다.
+- R5(첨부 파일마다 설명을 적었는가)는 "첨부 처리 과정" 절에서 설명한다.
 
 ### Task
 
@@ -861,10 +889,10 @@ flowchart LR
 precheck.py는 스크립트 검사 10개와 docFacts를 계산한다(`scripts/src/jira/precheck/run.py`의 `run_issue_dir`, `run_scan`).
 
 - 스크립트 검사 10개는 아래와 같다.
-  - 예상 산출물 작성 (T1), 진행 배경 작성 (T2)
-  - 기본 정보와 문제(As-Is) 작성, 첨부 파일 (B1), 개선(To-Be) 작성 (B2)
-  - 이슈 유형 선택 (I1), 이슈 내용 작성 (I2)
-  - stop 사유 comment (R4), 완료 기준의 사후 변경 (A2)
+  - T1(예상 산출물을 작성했는가), T2(진행 배경을 작성했는가)
+  - B1(기본 정보와 문제(As-Is)를 작성하고 파일을 첨부했는가), B2(개선(To-Be)을 작성했는가)
+  - I1(이슈 유형을 선택했는가), I2(이슈 내용을 작성했는가)
+  - R4(stop 사유를 comment로 남겼는가), A2(request 전환 뒤 완료 기준을 바꾸지 않았는가)
   - 영업일 기준 5일 이상 활동 없음 (A1)
   - ready-to-done 영업일 기준 3일 이상 대기 (A3)
 - A1과 A3의 계산 범위는 아래와 같다.

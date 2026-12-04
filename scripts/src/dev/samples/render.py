@@ -320,7 +320,7 @@ def render(out_dir: Path) -> list[Path]:
 
         # 실패 알림(Slack): verdict.json이 형식에 맞지 않음(문서화 리뷰가 아닌 검사 ID로 feedback을 씀)
         bad = task_verdict("INNO-32", "review", "fix")
-        bad["feedback"] = [{"id": "T8", "points": ["사유 누락"]}]
+        bad["feedback"] = [{"id": "T8", "request": "사유 누락"}]
         write_issue(
             ctx, "INNO-32", "Task", jp.expected_items(TASK_DESC), precheck_checks(jp, "Task"), summary=TASK_TITLE
         )

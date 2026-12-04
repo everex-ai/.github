@@ -18,7 +18,7 @@
 
 - 판정 객체
   - 검수 결과 코드값(verdict.verdict)은 null로 둔다.
-  - checks에는 precheck.json의 checks를 그대로 옮긴다.
+  - checks에는 precheck.json의 checks에서 id, result, detail만 그대로 옮긴다. criteria는 옮기지 않는다.
   - 문서화 리뷰는 하지 않으며 feedback은 작성하지 않는다.
   - items와 extra는 work type 정리 파일대로 채운다.
 - tasks[].comment는 내지 않는다.

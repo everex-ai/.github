@@ -287,10 +287,10 @@ def test_summary_metrics(jm, fake, tmp_path):
     assert "다음 request 전환 전까지 검수 comment가 없는 request 전환은 뺌" in j4
     assert "ready-to-done" not in j4  # ready-to-done 체류 시간은 J6 진행 추적으로 옮김
     assert "| 2026-W36 | 0.0% (0/1) |" in text  # J5: INNO-1 첫 검수 보류
-    assert "| 진행 배경 작성 (T2) | 0.0% (0/1) |" in text
+    assert "| 진행 배경을 작성했는가 (T2) | 0.0% (0/1) |" in text
     j6 = section(text, "## J6 ")
     assert "ready-to-done 상태에 머문 시간은 중앙값 24시간, 범위 0.5–24.5시간, n=3임" in j6
-    assert "stop 사유 comment (R4) 만족 비율은 50.0% (1/2)임" in j6  # 해당 없음 제외
+    assert "stop 사유를 comment로 남겼는가 (R4) 만족 비율은 50.0% (1/2)임" in j6  # 해당 없음 제외
     assert "영업일 기준 5일 이상 활동 없음 (A1)" in j6
     assert "주간 점검 메시지(Slack, Actions Summary 탭)" in j6
     j7 = section(text, "## J7 ")

@@ -12,7 +12,8 @@ WIKI_LINK_RE = re.compile(r"\[([^|\]]+)\|[^\]]*\]")  # [제목|URL]
 # [제목|URL]에서 제목과 URL을 함께 잡는다 (Slack 링크로 바꿀 때)
 WIKI_LINK_PARTS_RE = re.compile(r"\[([^|\]]+)\|([^\]]*)\]")
 WIKI_COLOR_RE = re.compile(r"\{color(?::[^}]*)?\}")  # {color:#6b778c}, {color}
-CELL_BREAK = " \\\\ "  # Jira wiki 표 칸 안의 줄바꿈
+# Jira wiki 표 칸 안의 줄바꿈. 뒤에 공백을 두면 다음 줄이 공백으로 시작한다(INNO-266 comment 61918)
+CELL_BREAK = " \\\\"
 
 
 # ---------------------------------------------------------------------- 공통 유틸
@@ -94,7 +95,7 @@ def cell_text(text: str) -> str:
     링크 [제목|URL] 안의 "|"는 링크를 이루므로 그대로 둔다.
 
     Args:
-        text: 검사 결과의 detail 또는 문서화 리뷰 points의 한 줄(wiki markup).
+        text: 검사 결과의 detail 또는 하위 기준 판정 한 줄(wiki markup).
 
     Returns:
         링크 밖의 "|"를 "/"로 바꾼 문장.

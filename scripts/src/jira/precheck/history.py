@@ -7,6 +7,7 @@ import json
 from pathlib import Path
 
 from src.constant.jira import RTD, STOP_REASON_PREFIX, STOP_TO, WORK_STATUS
+from src.jira.verdict import criterion
 from src.jira.wiki import section_body, strip_placeholders
 
 REQUEST_KO = "request 전환(담당자가 완료를 요청해 ticket을 ready-to-done 상태로 보내는 Jira 전환)"  # 검사 표에 나가는 전환 이름. 프롬프트의 "request 전환"과 같은 이름
@@ -113,27 +114,27 @@ def check_r4(stops: list[dict]) -> dict:
         stops: stop_events의 결과.
 
     Returns:
-        검사 결과(result, detail, 늦은 사유가 있으면 late).
+        검사 결과(result, detail, criteria, 늦은 사유가 있으면 late). criteria의 reason(stop 사유 comment)의 note는 detail과
+        같다. stop 이력이 없어 n/a이면 criteria는 넣지 않는다.
     """
     if not stops:
         return {"result": "n/a", "detail": "stop 이력 없음"}
     missing = [s for s in stops if not s["hasReason"]]
     if missing:
         days = ", ".join(s["at"][:10] for s in missing)
-        return {
-            "result": "fail",
-            "detail": f"stop 전환(In Progress → Backlog)에 대한 사유를 담당자가 comment에 남기지 않음(stop 시점: {days})",
-        }
+        detail = f"stop 전환(In Progress → Backlog)에 대한 사유를 담당자가 comment에 남기지 않음(stop 시점: {days})"
+        return {"result": "fail", "detail": detail, "criteria": [criterion("reason", False, detail)]}
     detail = f"stop {len(stops)}회 모두 사유 comment 있음"
     late = [s for s in stops if s.get("late")]
     if not late:
-        return {"result": "pass", "detail": detail}
+        return {"result": "pass", "detail": detail, "criteria": [criterion("reason", True, detail)]}
     marks = []
     for s in late:
         name = f"stop 사유 comment {s['lateReasonAt'][:10]}"
         link = f"[{name}|{s['reasonUrl']}]" if s.get("reasonUrl") else name
         marks.append(f"stop {s['at'][:10]} 뒤 다음 상태 변경 이후에 남긴 {link}")
-    return {"result": "pass", "detail": f"{detail}. 늦게 기록: {'; '.join(marks)}", "late": True}
+    detail = f"{detail}. 늦게 기록: {'; '.join(marks)}"
+    return {"result": "pass", "detail": detail, "criteria": [criterion("reason", True, detail)], "late": True}
 
 
 def check_a2(changelog: list[dict], desc_section: str, label: str | None = None) -> dict:
@@ -147,7 +148,8 @@ def check_a2(changelog: list[dict], desc_section: str, label: str | None = None)
         label: 내용 칸에 적는 구역 이름. 없으면 desc_section을 적는다.
 
     Returns:
-        A2(완료 기준의 사후 변경)의 결과와 내용 칸 문구.
+        A2(완료 기준의 사후 변경)의 결과, 내용 칸 문구(detail), 하위 기준(criteria). criteria의 unchanged(완료 기준 유지)의
+        note는 detail과 같다. request 전환 이력이 없어 n/a이면 criteria는 넣지 않는다.
     """
     rtd_times = [parse_ts(c["created"]) for c in changelog if c["field"] == "status" and is_status(c.get("to"), RTD)]
     if not rtd_times:
@@ -160,11 +162,12 @@ def check_a2(changelog: list[dict], desc_section: str, label: str | None = None)
         before = section_body(c.get("from") or "", desc_section)
         after = section_body(c.get("to") or "", desc_section)
         if before.strip() != after.strip():
-            return {
-                "result": "fail",
-                "detail": f"{fmt_ts(changed)}에 '{label or desc_section}' 구역이 바뀜 (마지막 {REQUEST_KO} {fmt_ts(last)} 이후)",
-            }
-    return {"result": "pass", "detail": f"마지막 {REQUEST_KO} 이후 완료 기준 변경 없음"}
+            detail = (
+                f"{fmt_ts(changed)}에 '{label or desc_section}' 구역이 바뀜 (마지막 {REQUEST_KO} {fmt_ts(last)} 이후)"
+            )
+            return {"result": "fail", "detail": detail, "criteria": [criterion("unchanged", False, detail)]}
+    detail = f"마지막 {REQUEST_KO} 이후 완료 기준 변경 없음"
+    return {"result": "pass", "detail": detail, "criteria": [criterion("unchanged", True, detail)]}
 
 
 def doc_facts(d: Path, itype: str, desc: str, changelog: list[dict], human: list[dict], now: dt.datetime) -> dict:

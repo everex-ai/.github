@@ -28,7 +28,7 @@ ATTACHMENTS = [
 ]
 R5_CELL = (
     "결과.png: 설명 존재 ❌, 내용 일치 ➖ – 파일 이름만 있음"
-    " \\\\ "
+    " \\\\"
     "정량평가셋 확장 계획.pdf: 설명 존재 ✅, 내용 일치 ❌ – 설명은 정확도 92%, PDF 표는 89%"
 )
 DONE = {"id": "1", "done": True, "result": "재현 테스트 3건 추가"}
@@ -97,7 +97,7 @@ def test_schema_attachments_definition():
 
 def test_r5_name_and_order(check):
     ids = list(check.CHECK_NAMES)
-    assert check.CHECK_NAMES["R5"] == "첨부 파일에 대한 설명"
+    assert check.CHECK_NAMES["R5"] == "첨부 파일마다 설명을 적었는가"
     assert ids.index("R5") == ids.index("R4") + 1
     assert check.CHECK_ORDER["R4"] < check.CHECK_ORDER["R5"] < check.CHECK_ORDER["A1"]
 
@@ -110,26 +110,26 @@ def test_check_table_puts_r5_after_r4(jcm):
     ]
     rows = jcm.check_table(checks).splitlines()
     assert [r.split(" | ")[0] for r in rows[1:]] == [
-        "| stop 사유 comment (R4)",
-        "| 첨부 파일에 대한 설명 (R5)",
-        "| 완료 기준의 사후 변경 (A2)",
+        "| stop 사유를 comment로 남겼는가 (R4)",
+        "| 첨부 파일마다 설명을 적었는가 (R5)",
+        "| request 전환 뒤 완료 기준을 바꾸지 않았는가 (A2)",
     ]
-    assert rows[2] == "| 첨부 파일에 대한 설명 (R5) | ❌ 보완 필요 | 첨부 2건 중 설명 없음 1건, 내용 다름 1건 |"
+    assert rows[2] == "| 첨부 파일마다 설명을 적었는가 (R5) | ❌ 보완 필요 | 첨부 2건 중 설명 없음 1건, 내용 다름 1건 |"
 
 
 def test_check_table_r5_cell_lists_attachments(jcm):
     """attachments가 있으면 R5 칸은 첨부마다 한 줄이고, detail은 쓰지 않는다."""
-    table = jcm.check_table([R5_FAIL, {"id": "R4", "result": "n/a", "detail": "x"}], None, ATTACHMENTS)
-    row = next(r for r in table.splitlines() if r.startswith("| 첨부 파일에 대한 설명 (R5)"))
-    assert row == f"| 첨부 파일에 대한 설명 (R5) | ❌ 보완 필요 | {R5_CELL} |"
-    assert row.count(" \\\\ ") == len(ATTACHMENTS) - 1
-    assert "| stop 사유 comment (R4) | ➖ 해당 없음 | x |" in table  # 다른 행은 그대로
+    table = jcm.check_table([R5_FAIL, {"id": "R4", "result": "n/a", "detail": "x"}], ATTACHMENTS)
+    row = next(r for r in table.splitlines() if r.startswith("| 첨부 파일마다 설명을 적었는가 (R5)"))
+    assert row == f"| 첨부 파일마다 설명을 적었는가 (R5) | ❌ 보완 필요 | {R5_CELL} |"
+    assert row.count(" \\\\") == len(ATTACHMENTS) - 1
+    assert "| stop 사유를 comment로 남겼는가 (R4) | ➖ 해당 없음 | x |" in table  # 다른 행은 그대로
 
 
 @pytest.mark.parametrize("attachments", [None, [], [{"file": ""}, "x", {"comment": "2026-11-03"}]])
 def test_check_table_r5_falls_back_to_detail(jcm, attachments):
-    row = jcm.check_table([R5_FAIL], None, attachments).splitlines()[1]
-    assert row == "| 첨부 파일에 대한 설명 (R5) | ❌ 보완 필요 | 첨부 2건 중 설명 없음 1건, 내용 다름 1건 |"
+    row = jcm.check_table([R5_FAIL], attachments).splitlines()[1]
+    assert row == "| 첨부 파일마다 설명을 적었는가 (R5) | ❌ 보완 필요 | 첨부 2건 중 설명 없음 1건, 내용 다름 1건 |"
 
 
 def test_attachment_lines_omit_empty_comment_and_note(jcm):
@@ -137,14 +137,14 @@ def test_attachment_lines_omit_empty_comment_and_note(jcm):
     assert got == ["a.mp4: 설명 존재 ✅, 내용 일치 ✅"]
     got = jcm.attachment_lines([{"file": "a|b.md", "comment": "description", "description": "pass", "content": "n/a"}])
     assert got == ["a|b.md: 설명 존재 ✅, 내용 일치 ➖"]
-    assert jcm.check_table([R5_FAIL], None, [{"file": "a|b.md", "description": "pass", "content": "n/a"}]).endswith(
+    assert jcm.check_table([R5_FAIL], [{"file": "a|b.md", "description": "pass", "content": "n/a"}]).endswith(
         "| a/b.md: 설명 존재 ✅, 내용 일치 ➖ |"
     )  # 링크 밖의 "|"는 표가 깨지지 않게 "/"로 바뀜
 
 
 def test_review_comment_passes_attachments_to_table(jcm):
-    text = jcm.review_comment("fix", [R5_FAIL], [], [], [], "* 요약", ["설명 추가 필요"], [], None, ATTACHMENTS)
-    assert f"| 첨부 파일에 대한 설명 (R5) | ❌ 보완 필요 | {R5_CELL} |" in text
+    text = jcm.review_comment("fix", [R5_FAIL], [], [], [], "* 요약", ["설명 추가 필요"], [], ATTACHMENTS)
+    assert f"| 첨부 파일마다 설명을 적었는가 (R5) | ❌ 보완 필요 | {R5_CELL} |" in text
 
 
 def test_save_keeps_attachments(tmp_path):
@@ -182,14 +182,16 @@ def test_recheck_verdict_without_r5_fail_escalates(jv):
 
 
 def test_slack_hold_names_r5_as_fix(jsl):
-    assert jsl.review_slack_reasons("fix", "Bug", [], [], [], [R5_FAIL], [], []) == ["첨부 파일에 대한 설명 보완 필요"]
+    assert jsl.review_slack_reasons("fix", "Bug", [], [], [], [R5_FAIL], [], []) == [
+        "보완 필요: 첨부 파일마다 설명을 적었는가"
+    ]
 
 
 @pytest.mark.parametrize("agent", [[], ["설명의 정확도와 첨부 수치가 다름"]], ids=["요점 없음", "요점 있음"])
 def test_slack_escalate_does_not_name_r5_as_fix(jsl, agent):
     """내용 기준 실패로 검토 요청이면 R5 fail이 Slack에 "보완 필요"로 나가지 않는다."""
     got = jsl.review_slack_reasons("escalate", "Bug", [], [], [], [R5_FAIL], [], agent)
-    assert got == agent and "첨부 파일에 대한 설명 보완 필요" not in got
+    assert got == agent and "보완 필요: 첨부 파일마다 설명을 적었는가" not in got
 
 
 def test_prompt_tables_name_r5_like_check_names(check):
@@ -248,7 +250,7 @@ def test_apply_issue_renders_r5_cell_from_verdict_attachments(render, ja, jsl, m
     render.write_out(out, "INNO-17", v, "* 요약")
     j = render.FakeJira({"INNO-17": ""})
     ja.apply_issue(j, ctx / "INNO-17", out, "review", False, "acc-lead", ja.Summary(str(tmp_path / "summary.md")))
-    assert f"| 첨부 파일에 대한 설명 (R5) | ❌ 보완 필요 | {R5_CELL} |" in j.comments[0][1]
+    assert f"| 첨부 파일마다 설명을 적었는가 (R5) | ❌ 보완 필요 | {R5_CELL} |" in j.comments[0][1]
 
 
 @pytest.mark.parametrize("bad", [5, True, "abc", {"file": "a.png"}], ids=["숫자", "불리언", "문자열", "dict"])
