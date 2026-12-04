@@ -124,7 +124,7 @@ def test_check_table_cell_is_criteria_lines_and_result_is_computed(jv, jcm):
     jv.apply_criteria_results(checks)
     row = jcm.check_table(checks).splitlines()[1]
     assert row.startswith("| 진행 배경을 구체적으로 작성했는가 (T4) | ❌ 보완 필요 | ✅ 이 일을 하는 이유: ")
-    assert row.count(" \\\\ ") == 2
+    assert row.count(" \\\\") == 2
     assert "❌ 관련 문서나 선행 ticket 링크: 관련 문서나 선행 ticket 링크 근거" in row
 
 

@@ -981,7 +981,7 @@ def test_check_table_keeps_wiki_links_in_cells(jcm):
     assert f"| stop 사유를 comment로 남겼는가 (R4) | ✅ 만족 | a/b {link} c/d |" in table  # 링크 안의 "|"는 그대로 둠
     assert (
         "| 예상 산출물을 결과 하나씩 나눴는가 (T5) | ❌ 보완 필요 | "
-        "✅ 항목마다 결과 하나: [PR #1|https://e.com/1] 링크 밖 x/y \\\\ ❌ 끝났다고 판단할 기준: 둘째 줄 |"
+        "✅ 항목마다 결과 하나: [PR #1|https://e.com/1] 링크 밖 x/y \\\\❌ 끝났다고 판단할 기준: 둘째 줄 |"
     ) in table
 
 
@@ -1709,7 +1709,7 @@ def test_bug_observe_doc_review_goes_to_lead_comment_only(render, ja, tmp_path):
     assert "검수 결과: *통과*" in review  # 관찰 모드는 문서화 리뷰로 검수 결과를 바꾸지 않음
     assert "문서화 리뷰 결과(관찰 모드): *보완 필요*" in doc
     assert (
-        "| 다른 사람이 재현할 수 있게 문제를 작성했는가 (B5) | ❌ 보완 필요 | ❌ 재현 절차: 재현 절차 fail \\\\ " in doc
+        "| 다른 사람이 재현할 수 있게 문제를 작성했는가 (B5) | ❌ 보완 필요 | ❌ 재현 절차: 재현 절차 fail \\\\" in doc
     )
     assert "| 원인을 찾은 과정을 기록했는가 (B6) | ✅ 만족 | ✅ 원인을 찾은 과정(로그, 재현 결과): " in doc
     assert "| 해결을 확인한 방법을 기록했는가 (B7) | ✅ 만족 | ✅ 반영 버전과 환경: " in doc

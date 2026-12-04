@@ -28,7 +28,7 @@ ATTACHMENTS = [
 ]
 R5_CELL = (
     "결과.png: 설명 존재 ❌, 내용 일치 ➖ – 파일 이름만 있음"
-    " \\\\ "
+    " \\\\"
     "정량평가셋 확장 계획.pdf: 설명 존재 ✅, 내용 일치 ❌ – 설명은 정확도 92%, PDF 표는 89%"
 )
 DONE = {"id": "1", "done": True, "result": "재현 테스트 3건 추가"}
@@ -122,7 +122,7 @@ def test_check_table_r5_cell_lists_attachments(jcm):
     table = jcm.check_table([R5_FAIL, {"id": "R4", "result": "n/a", "detail": "x"}], ATTACHMENTS)
     row = next(r for r in table.splitlines() if r.startswith("| 첨부 파일마다 설명을 적었는가 (R5)"))
     assert row == f"| 첨부 파일마다 설명을 적었는가 (R5) | ❌ 보완 필요 | {R5_CELL} |"
-    assert row.count(" \\\\ ") == len(ATTACHMENTS) - 1
+    assert row.count(" \\\\") == len(ATTACHMENTS) - 1
     assert "| stop 사유를 comment로 남겼는가 (R4) | ➖ 해당 없음 | x |" in table  # 다른 행은 그대로
 
 
