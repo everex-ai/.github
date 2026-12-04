@@ -26,6 +26,20 @@ def check_ref(cid: str) -> str:
     return f"{cid}({CHECK_NAMES.get(cid, cid)})"
 
 
+def criterion(key: str, ok: bool, note: str) -> dict:
+    """스크립트가 계산하는 검사의 하위 기준 판정 한 항목을 만든다(SCRIPT_CRITERIA의 key).
+
+    Args:
+        key: 하위 기준 키.
+        ok: 하위 기준을 만족하면 True. met를 "pass"(True) 또는 "fail"(False)로 정한다.
+        note: 검사 표 내용 칸에 적는 문구.
+
+    Returns:
+        key, met, note를 담은 dict.
+    """
+    return {"key": key, "met": "pass" if ok else "fail", "note": note}
+
+
 def criteria_result(criteria: list[dict]) -> str:
     """하위 기준 판정(met)에서 검사 결과를 계산한다.
 
@@ -174,23 +188,40 @@ def check_t8(expected: list[dict], items: list[dict], extra: list[dict]) -> dict
         extra: verdict.json의 extra.
 
     Returns:
-        T8 검사 결과(id, result, detail, 보완 필요이면 request).
+        T8 검사 결과(id, result, detail, criteria, 보완 필요이면 request). 예상 산출물이 없어 n/a이면 criteria는 넣지 않는다.
+        criteria의 miss(미달성 항목의 사유)와 extra(초과 달성 항목의 사유)는 대상이 없어도 pass다.
     """
     if not expected:
         return {"id": "T8", "result": "n/a", "detail": "예상 산출물이 없어 대응할 수 없음"}
+    missed = [str(it["id"]) for it in items if not it.get("done")]
     no_why_miss = [str(it["id"]) for it in items if not it.get("done") and not owner_reason(it)]
     no_why_extra = [short_name(x["result"]) for x in extra if not (x.get("why") or "").strip()]
+    miss_note = f"미달성 항목 {', '.join(missed)}번 사유 있음" if missed else "미달성 항목 없음"
+    extra_note = f"초과 달성 {len(extra)}건 사유 있음" if extra else "초과 달성 없음"
     if not no_why_miss and not no_why_extra:
-        return {"id": "T8", "result": "pass", "detail": "미달성·초과 달성 항목 모두 사유 있음"}
+        return {
+            "id": "T8",
+            "result": "pass",
+            "detail": "미달성·초과 달성 항목 모두 사유 있음",
+            "criteria": [criterion("miss", True, miss_note), criterion("extra", True, extra_note)],
+        }
     parts, asks = [], []
     if no_why_miss:
-        parts.append(f"사유 없는 미달성 항목 {', '.join(no_why_miss)}번")
+        miss_note = f"사유 없는 미달성 항목 {', '.join(no_why_miss)}번"
+        parts.append(miss_note)
         asks.append(f"미달성 항목 {', '.join(no_why_miss)}번의 달성 근거 또는 미달성 사유")
     if no_why_extra:
         names = ", ".join(f"'{r}'" for r in no_why_extra)
-        parts.append(f"사유 없는 초과 달성 {len(no_why_extra)}건({names})")
+        extra_note = f"사유 없는 초과 달성 {len(no_why_extra)}건({names})"
+        parts.append(extra_note)
         asks.append(f"초과 달성 {names}의 추가 사유")
-    return {"id": "T8", "result": "fail", "detail": ", ".join(parts), "request": f"{', '.join(asks)} comment 필요"}
+    return {
+        "id": "T8",
+        "result": "fail",
+        "detail": ", ".join(parts),
+        "criteria": [criterion("miss", not no_why_miss, miss_note), criterion("extra", not no_why_extra, extra_note)],
+        "request": f"{', '.join(asks)} comment 필요",
+    }
 
 
 def doc_requests(doc_checks: list[dict], feedback: list[dict]) -> list[str]:

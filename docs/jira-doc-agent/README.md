@@ -425,7 +425,7 @@ apply.py는 CI agent가 정한 검수 결과를 다시 정한다.
     - 위 조건을 만족하지 않는데 통과이면 보류로 바꾼다.
 - 아래 검사는 CI agent의 하위 기준 판정을 그대로 사용한다(`scripts/src/jira/verdict.py`의 `apply_criteria_results`).
   - 대상 검사
-    - B3(원인과 해결에 근거 링크가 있는가), B4(To-Be 동작을 확인한 comment가 있는가)
+    - B3(원인과 해결에 근거가 있는가), B4(To-Be 동작을 확인한 comment가 있는가)
     - I3(대응 결과에 근거가 있는가)
     - Bug, Issue의 R2(1년 뒤에도 이해할 수 있게 기록했는가)
   - apply.py는 하위 기준을 다시 판정하지 않고, 하위 기준 판정에서 검사 결과만 계산한다.
@@ -516,8 +516,11 @@ apply.py는 CI agent가 정한 검수 결과를 다시 정한다.
     - 꼴: `{표시} {하위 기준 이름}: {note}`. 표시는 ✅(pass), ❌(fail), ➖(n/a)다.
     - 예: `❌ 관련 문서나 선행 ticket 링크: 진행 배경에 링크가 없음`
     - ❌ 줄이 하나라도 있으면 검사 결과가 보완 필요라서, 결과가 ✅ 만족인 행에는 ❌ 줄이 없다("용어" 절의 하위 기준).
-  - 스크립트 검사와 apply.py가 계산하는 검사: 계산한 값 한 줄(예: "예상 산출물 3개")
-    - 근거: 검사마다 `detail` 값(`scripts/src/jira/precheck/run.py`의 `run_issue_dir`, `scripts/src/jira/issue.py`의 `apply_issue`)
+  - 스크립트 검사와 apply.py가 계산하는 검사: CI agent 검사와 같은 꼴로 하위 기준마다 한 줄이다(`criteria_lines`).
+    - 예: B1 칸은 `✅ 기본 정보 항목: …`, `✅ 문제(As-Is) 내용: …`, `✅ 첨부 파일: 1개` 세 줄이다.
+    - 하위 기준 이름: CI agent 검사는 `CHECK_CRITERIA`, 계산하는 검사는 `SCRIPT_CRITERIA`다(`scripts/src/constant/check.py`).
+    - 결과는 하위 기준 줄과 같은 조건으로 계산한다. 그래서 ❌ 줄이 있으면 결과가 보완 필요다.
+    - 검사 전체가 해당 없으면 이유 한 줄이다(`detail`, 예: "stop 이력 없음").
   - R5: 첨부마다 한 줄("첨부 처리 과정" 절)
 - 검수 결과를 바꾼 이유처럼 문장 안에 나오는 검사는 ID 뒤 괄호에 이름을 적는다(`scripts/src/jira/verdict.py`의 `check_ref`).
   - 예: "A2(request 전환 뒤 완료 기준을 바꾸지 않았는가)"

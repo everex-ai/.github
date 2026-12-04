@@ -139,7 +139,7 @@
   - `slack`: 검수 모드에서만 채우는 Slack 검수 결과 메시지의 요점이다(`prompts/review.md`의 "Slack 요점(verdict.slack) 작성" 절).
   - `attachments`: 검수 모드에서만 채우는 R5의 첨부별 결과다(`prompts/review.md`의 "공통 검사 항목" 절).
   - `checks`: 검수 모드에서만 T4–T7, T9, B3–B7, I3–I5, R2, R3에 하위 기준 판정(`criteria`)을 함께 낸다(`prompts/review.md`의 "하위 기준 판정(criteria) 작성" 절).
-    - 정리 모드의 checks는 precheck.json의 checks를 그대로 옮긴다(`prompts/digest.md`의 "정리 모드 규칙" 절).
+    - 정리 모드의 checks는 precheck.json의 checks에서 id, result, detail만 옮긴다(`prompts/digest.md`의 "정리 모드 규칙" 절).
 - tasks[].tldr: TL;DR 본문(h2. Summary 포함)
 - tasks[].comment: 검수 모드에서만 작성한다(`prompts/review.md`의 "결과 요약(comment) 작성" 절).
 - failed[]: 처리하지 못한 ticket이 있으면 issueKey와 이유(reason)를 적는다. 없으면 빈 목록으로 둔다.

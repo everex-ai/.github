@@ -20,6 +20,7 @@ from src.constant.check import (
     DOC_CHECKS,
     NO_VERDICT_KO,
     REVIEW_OUTPUT_FILES_KO,
+    SCRIPT_CRITERIA,
     SECTION_NOTE,
     SOURCE_KO,
     STATE_NOTE,
@@ -61,6 +62,7 @@ from src.jira.verdict import (
     apply_criteria_results,
     check_ref,
     check_t8,
+    criterion,
     doc_requests,
     last_check,
     r2_link_failed,
@@ -214,9 +216,13 @@ def apply_issue(j: Jira, d: Path, out_dir: Path, mode: str, gate: bool, lead: st
     expected, items, extra = pre.get("expected", []), verdict["items"], verdict["extra"]
     # 스크립트가 계산한 검사(precheck.json)는 Claude가 옮겨 적은 값보다 우선한다. 판정도 그 규칙에 맞춘다
     script_checks = {cid: c for cid, c in pre.get("checks", {}).items() if c.get("result") in ("pass", "fail", "n/a")}
-    checks = [c for c in checks if c["id"] not in script_checks] + [
-        {"id": cid, **c} for cid, c in script_checks.items()
-    ]
+    # CI agent가 스크립트 검사(SCRIPT_CRITERIA)에 criteria를 적어도 검사 표에 쓰지 않는다. result를 다시 계산하지 않아
+    # 결과 칸과 하위 기준 줄이 어긋날 수 있기 때문이다(precheck의 I1이 unknown이라 CI agent의 I1이 남는 경우)
+    checks = [
+        {k: x for k, x in c.items() if not (k == "criteria" and c["id"] in SCRIPT_CRITERIA)}
+        for c in checks
+        if c["id"] not in script_checks
+    ] + [{"id": cid, **c} for cid, c in script_checks.items()]
     if mode == "review":
         if script_checks.get("A2", {}).get("result") == "fail" and v != "escalate":
             changes.append(
@@ -261,14 +267,14 @@ def apply_issue(j: Jira, d: Path, out_dir: Path, mode: str, gate: bool, lead: st
         if not want:
             checks.append({"id": "T3", "result": "n/a", "detail": "예상 산출물이 없어 대응할 수 없음"})
         elif want == got:
-            checks.append({"id": "T3", "result": "pass", "detail": f"예상 산출물 {len(want)}개에 결과가 모두 대응함"})
-        else:
+            t3_detail = f"예상 산출물 {len(want)}개에 결과가 모두 대응함"
             checks.append(
-                {
-                    "id": "T3",
-                    "result": "fail",
-                    "detail": f"예상 산출물 번호({', '.join(want)})와 CI agent 출력 번호({', '.join(got)})가 다름. CI agent 출력 오류로 간주해 검토 요청",
-                }
+                {"id": "T3", "result": "pass", "detail": t3_detail, "criteria": [criterion("match", True, t3_detail)]}
+            )
+        else:
+            t3_detail = f"예상 산출물 번호({', '.join(want)})와 CI agent 출력 번호({', '.join(got)})가 다름. CI agent 출력 오류로 간주해 검토 요청"
+            checks.append(
+                {"id": "T3", "result": "fail", "detail": t3_detail, "criteria": [criterion("match", False, t3_detail)]}
             )
             if v != "escalate":  # 이미 검토 요청이면 바뀌지 않으므로 바꾼 이유를 적지 않는다(검사 표에는 남음)
                 changes.append(

@@ -232,9 +232,9 @@ def test_apply_issue_b3_fail_turns_pass_into_hold(render, ja, tmp_path, slack):
     j = run_review(render, ja, tmp_path, "Bug", BUG_PRE, checks)
     body = j.comments[0][1]
     assert "검수 결과: *보류*" in body
-    assert "* 검사 결과에 보완 필요 항목이 있어 통과에서 보류로 바꿈: B3(원인과 해결에 근거 링크가 있는가)\n" in body
-    assert "| 원인과 해결에 근거 링크가 있는가 (B3) | ❌ 보완 필요 |" in body
-    assert "\n• 보완 필요: 원인과 해결에 근거 링크가 있는가\n" in slack[0]
+    assert "* 검사 결과에 보완 필요 항목이 있어 통과에서 보류로 바꿈: B3(원인과 해결에 근거가 있는가)\n" in body
+    assert "| 원인과 해결에 근거가 있는가 (B3) | ❌ 보완 필요 |" in body
+    assert "\n• 보완 필요: 원인과 해결에 근거가 있는가\n" in slack[0]
 
 
 def test_apply_issue_r2_link_fail_turns_pass_into_hold(render, ja, tmp_path):

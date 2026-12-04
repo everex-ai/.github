@@ -98,7 +98,7 @@ TASK_CHECKS = [
         "result": "fail",
         "criteria": crit(
             ("interim", "fail", "사람 comment 1건이 request 전환 당일뿐"),
-            ("timing", "fail", "영업일 기준 8일 중 comment는 마지막 1일뿐"),
+            ("timing", "fail", "영업일 기준 8일 중 사람 comment는 마지막 1일뿐"),
             ("change", "n/a", "방향이나 범위를 바꾼 기록 없음"),
         ),
     },
@@ -115,8 +115,8 @@ TASK_CHECKS = [
         "result": "pass",
         "criteria": crit(
             ("plan", "pass", "재현 테스트 추가가 재발 방지 요구에 맞음"),
-            ("trail", "pass", "진행 기록이 예상 산출물 1번에 대응함"),
-            ("answer", "pass", "PR #42 테스트 병합이 요구에 답함"),
+            ("trail", "pass", "작업 중 사람 comment가 예상 산출물 1번에 대응함"),
+            ("answer", "pass", "PR #42 테스트 병합으로 재발 방지를 이룸"),
         ),
     },
 ]

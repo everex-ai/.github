@@ -16,6 +16,7 @@ from src.constant.check import (
     CRITERIA_MARK,
     NO_REASON,
     RESULT_KO,
+    SCRIPT_CRITERIA,
     VERDICT_KO,
 )
 from src.constant.jira import AGENT_MARK
@@ -63,18 +64,19 @@ def criteria_lines(cid: str, criteria: list[dict]) -> list[str]:
     """검사 하나의 하위 기준 판정(criteria)을 검사 표 내용 칸의 줄 목록으로 만든다.
 
     줄 꼴은 "{표시} {하위 기준 이름}: {note}"다(CRITERIA_LINE, CRITERIA_MARK). 줄 순서와 이름은 입력 순서와 관계없이
-    CHECK_CRITERIA[cid]의 정의를 따르고, note는 CI agent 출력에서 가져온다. 정의에 있는데 criteria에 없는 하위 기준은 건너뛴다.
+    CHECK_CRITERIA[cid](CI agent가 판단하는 검사)의 정의를 따르고, 거기에 없으면 SCRIPT_CRITERIA[cid](스크립트가 계산하는 검사)의
+    정의를 따른다. note는 criteria에서 가져온다. 정의에 있는데 criteria에 없는 하위 기준은 건너뛴다.
 
     Args:
-        cid: 검사 ID. CHECK_CRITERIA에 있어야 한다.
-        criteria: verdict.json checks 항목의 criteria(항목마다 key, met, note).
+        cid: 검사 ID. CHECK_CRITERIA나 SCRIPT_CRITERIA에 있어야 한다.
+        criteria: 검사 결과(verdict.json checks 항목이나 precheck.json checks 항목)의 criteria(항목마다 key, met, note).
 
     Returns:
-        하위 기준마다 한 줄. 정의에 없는 검사 ID이면 빈 목록.
+        하위 기준마다 한 줄. 두 정의에 모두 없는 검사 ID이면 빈 목록.
     """
     by_key = {a.get("key"): a for a in criteria if isinstance(a, dict)}
     lines = []
-    for key, name in CHECK_CRITERIA.get(cid, ()):
+    for key, name in CHECK_CRITERIA.get(cid) or SCRIPT_CRITERIA.get(cid, ()):
         a = by_key.get(key)
         if a is None:
             continue

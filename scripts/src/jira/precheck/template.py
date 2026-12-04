@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 
+from src.jira.verdict import criterion
 from src.jira.wiki import section_body, strip_placeholders
 
 LIST_ITEM_RE = re.compile(r"^\s*(?:([*#\-]+)|(\d+)[.)])\s+(.*)$")  # 글머리표(*, #, -), 번호(1. 1))
@@ -60,17 +61,25 @@ def check_task_template(desc: str) -> dict:
         desc: description(wiki markup).
 
     Returns:
-        expected(예상 산출물 목록)와 T1(예상 산출물 있음), T2(진행 배경 작성)의 결과와 내용 칸 문구.
+        expected(예상 산출물 목록)와 T1(예상 산출물 있음), T2(진행 배경 작성)의 결과, 내용 칸 문구(detail), 하위 기준(criteria).
+        T1의 하위 기준은 items(예상 산출물 항목), T2는 lines(진행 배경 내용)다.
     """
     expected = expected_items(desc)
     t1 = "pass" if expected else "fail"
     t1_detail = f"예상 산출물 {len(expected)}개" if expected else "예상 산출물 항목 없음"
     bg = strip_placeholders(section_body(desc, "진행 배경"))
-    t2 = "pass" if len(bg) >= 2 else "fail"
+    t2_ok = len(bg) >= 2
+    t2 = "pass" if t2_ok else "fail"
+    t1_note = f"{len(expected)}개" if expected else "항목 없음"
+    t2_note = f"{len(bg)}줄{LINES_NOTE}" + ("" if t2_ok else ". 2줄 이상 필요")
     return {
         "expected": expected,
-        "T1": {"result": t1, "detail": t1_detail},
-        "T2": {"result": t2, "detail": f"진행 배경 내용 {len(bg)}줄{LINES_NOTE}"},
+        "T1": {"result": t1, "detail": t1_detail, "criteria": [criterion("items", bool(expected), t1_note)]},
+        "T2": {
+            "result": t2,
+            "detail": f"진행 배경 내용 {len(bg)}줄{LINES_NOTE}",
+            "criteria": [criterion("lines", t2_ok, t2_note)],
+        },
     }
 
 
@@ -82,7 +91,8 @@ def check_bug_template(desc: str, attachment_count: int) -> dict:
         attachment_count: Jira task의 첨부 파일 개수.
 
     Returns:
-        B1(기본 정보 항목, 문제(As-Is) 내용, Jira 첨부 파일)과 B2(개선(To-Be) 내용)의 결과와 내용 칸 문구.
+        B1(기본 정보 항목, 문제(As-Is) 내용, Jira 첨부 파일)과 B2(개선(To-Be) 내용)의 결과, 내용 칸 문구(detail), 하위 기준(criteria).
+        B1의 하위 기준은 info, problem, attachment이고 B2는 tobe다.
     """
     info = section_body(desc, "기본 정보")
     missing = []
@@ -93,20 +103,37 @@ def check_bug_template(desc: str, attachment_count: int) -> dict:
     problem = strip_placeholders(section_body(desc, "문제"))
     b1_ok = not missing and bool(problem) and attachment_count >= 1
     if missing:
-        info_detail = f"기본 정보 중 비어 있는 항목 {len(missing)}개({', '.join(missing)})"
+        info_note = f"비어 있는 항목 {len(missing)}개({', '.join(missing)})"
+        info_detail = f"기본 정보 중 {info_note}"
     else:
-        info_detail = f"기본 정보 항목 {len(BUG_INFO_FIELDS)}개({', '.join(BUG_INFO_FIELDS.values())}) 모두 채워짐"
+        info_note = f"{len(BUG_INFO_FIELDS)}개({', '.join(BUG_INFO_FIELDS.values())}) 모두 채워짐"
+        info_detail = f"기본 정보 항목 {info_note}"
+    problem_note = f"{len(problem)}줄{LINES_NOTE}"
+    attachment_note = f"{attachment_count}개"
     b1_detail = ", ".join(
         [
             info_detail,
-            f"문제(As-Is) 내용 {len(problem)}줄{LINES_NOTE}",
-            f"첨부 파일 {attachment_count}개",
+            f"문제(As-Is) 내용 {problem_note}",
+            f"첨부 파일 {attachment_note}",
         ]
     )
     tobe = strip_placeholders(section_body(desc, "개선"))
+    tobe_note = f"{len(tobe)}줄{LINES_NOTE}"
     return {
-        "B1": {"result": "pass" if b1_ok else "fail", "detail": b1_detail},
-        "B2": {"result": "pass" if tobe else "fail", "detail": f"개선(To-Be) 내용 {len(tobe)}줄{LINES_NOTE}"},
+        "B1": {
+            "result": "pass" if b1_ok else "fail",
+            "detail": b1_detail,
+            "criteria": [
+                criterion("info", not missing, info_note),
+                criterion("problem", bool(problem), problem_note),
+                criterion("attachment", attachment_count >= 1, attachment_note),
+            ],
+        },
+        "B2": {
+            "result": "pass" if tobe else "fail",
+            "detail": f"개선(To-Be) 내용 {tobe_note}",
+            "criteria": [criterion("tobe", bool(tobe), tobe_note)],
+        },
     }
 
 
@@ -119,18 +146,29 @@ def check_issue_template(desc: str) -> dict:
         desc: description(wiki markup).
 
     Returns:
-        이슈 유형 선택(I1)과 이슈 내용 작성(I2)의 결과와 내용 칸 문구. I1은 체크 상태를 글자로 알 수 없으면 unknown이다.
+        이슈 유형 선택(I1)과 이슈 내용 작성(I2)의 결과, 내용 칸 문구(detail), 하위 기준(criteria). I1은 체크 상태를 글자로
+        알 수 없으면 unknown이고 criteria를 넣지 않는다. I1의 하위 기준은 kind, I2는 body다.
     """
     kind = section_body(desc, "이슈 유형")
+    i1: dict
     if CHECKBOX_CHECKED.search(kind) or STRUCK_ITEM.search(kind):
-        i1 = ("pass", "유형 선택됨")
+        i1 = {"result": "pass", "detail": "유형 선택됨", "criteria": [criterion("kind", True, "유형 선택됨")]}
     elif CHECKBOX_ANY.search(kind):
-        i1 = ("fail", "체크된 유형 없음")
+        i1 = {
+            "result": "fail",
+            "detail": "체크된 유형 없음",
+            "criteria": [criterion("kind", False, "체크된 유형 없음")],
+        }
     else:
-        i1 = ("unknown", "체크박스 상태를 텍스트로 확인할 수 없음. agent가 판단")
+        i1 = {"result": "unknown", "detail": "체크박스 상태를 텍스트로 확인할 수 없음. agent가 판단"}
     body = strip_placeholders(section_body(desc, "이슈 내용"))
     i2_ok = len(body) >= 2 or (len(body) == 1 and len(body[0]) >= 40)
+    i2_note = f"{len(body)}줄{LINES_NOTE}" + ("" if i2_ok else ". 2줄 이상이나 1줄 40자 이상 필요")
     return {
-        "I1": {"result": i1[0], "detail": i1[1]},
-        "I2": {"result": "pass" if i2_ok else "fail", "detail": f"이슈 내용 {len(body)}줄{LINES_NOTE}"},
+        "I1": i1,
+        "I2": {
+            "result": "pass" if i2_ok else "fail",
+            "detail": f"이슈 내용 {len(body)}줄{LINES_NOTE}",
+            "criteria": [criterion("body", i2_ok, i2_note)],
+        },
     }

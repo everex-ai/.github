@@ -624,9 +624,9 @@ def test_validate_verdict_message_names_doc_review_checks(jv):
     v |= {"requests": [], "feedback": [{"id": "T8", "request": ""}]}  # T8은 apply.py가 계산하므로 feedback에 쓸 수 없음
     err = jv.validate_verdict(v, "review", "INNO-1")
     assert (
-        "진행 배경을 구체적으로 작성했는가 (T4), 예상 산출물을 결과 하나씩 나눴는가 (T5), "
+        "진행 배경을 구체적으로 작성했는가 (T4), 예상 산출물 항목마다 결과가 하나인가 (T5), "
         "진행 중 결과와 판단을 comment로 남겼는가 (T6), sub-task마다 목적과 결과를 기록했는가 (T7), "
-        "결과 산출물이 진행 배경에 답하는가 (T9), 다른 사람이 재현할 수 있게 문제를 작성했는가 (B5), "
+        "진행 배경의 목적이 예상 산출물과 결과로 이어지는가 (T9), 다른 사람이 재현할 수 있게 문제를 작성했는가 (B5), "
         "원인을 찾은 과정을 기록했는가 (B6), 해결을 확인한 방법을 기록했는가 (B7), "
         "이슈를 제기한 이유와 결정할 것을 작성했는가 (I4), 검토한 대안과 결정 이유를 기록했는가 (I5) 중 하나"
     ) in err
@@ -750,12 +750,14 @@ def bug_desc(info: dict[str, str], problem: str, tobe: str) -> str:
 
 def test_bug_template_filled_passes(jp):
     checks = jp.check_bug_template(bug_desc(BUG_INFO, PROBLEM, TOBE), 1)
-    assert checks["B1"] == {
-        "result": "pass",
-        "detail": f"기본 정보 항목 4개(발생 기기/서비스, 발생 일자, 발생 장비, 발생 계정) 모두 채워짐, "
-        f"문제(As-Is) 내용 1줄{LINES_NOTE}, 첨부 파일 1개",
-    }
-    assert checks["B2"] == {"result": "pass", "detail": f"개선(To-Be) 내용 1줄{LINES_NOTE}"}
+    b1 = checks["B1"]
+    assert b1["result"] == "pass"
+    assert b1["detail"] == (
+        f"기본 정보 항목 4개(발생 기기/서비스, 발생 일자, 발생 장비, 발생 계정) 모두 채워짐, "
+        f"문제(As-Is) 내용 1줄{LINES_NOTE}, 첨부 파일 1개"
+    )
+    assert checks["B2"]["result"] == "pass"
+    assert checks["B2"]["detail"] == f"개선(To-Be) 내용 1줄{LINES_NOTE}"
 
 
 @pytest.mark.parametrize(
@@ -781,7 +783,7 @@ def test_bug_template_b1_fails(jp, desc, attachments, want_in_detail):
 
 def test_bug_template_b2_fails_with_placeholder_only(jp):
     b2 = jp.check_bug_template(bug_desc(BUG_INFO, PROBLEM, "(정상 동작에 대한 설명)"), 1)["B2"]
-    assert b2 == {"result": "fail", "detail": f"개선(To-Be) 내용 0줄{LINES_NOTE}"}
+    assert (b2["result"], b2["detail"]) == ("fail", f"개선(To-Be) 내용 0줄{LINES_NOTE}")
 
 
 def test_bug_sample_passes_template_and_fails_a2(render, jp):
@@ -961,7 +963,7 @@ def test_check_table_uses_same_labels_for_all_checks(jcm):
     checks.append({"id": "A2", "result": "n/a", "detail": "c"})
     table = jcm.check_table(checks)
     assert "| 예상 산출물을 작성했는가 (T1) | ✅ 만족 | a |" in table
-    assert "| 예상 산출물을 결과 하나씩 나눴는가 (T5) | ❌ 보완 필요 | b |" in table
+    assert "| 예상 산출물 항목마다 결과가 하나인가 (T5) | ❌ 보완 필요 | b |" in table
     assert "| request 전환 뒤 완료 기준을 바꾸지 않았는가 (A2) | ➖ 해당 없음 | c |" in table
     assert "통과" not in table and "실패" not in table
 
@@ -980,7 +982,7 @@ def test_check_table_keeps_wiki_links_in_cells(jcm):
     table = jcm.check_table(checks)
     assert f"| stop 사유를 comment로 남겼는가 (R4) | ✅ 만족 | a/b {link} c/d |" in table  # 링크 안의 "|"는 그대로 둠
     assert (
-        "| 예상 산출물을 결과 하나씩 나눴는가 (T5) | ❌ 보완 필요 | "
+        "| 예상 산출물 항목마다 결과가 하나인가 (T5) | ❌ 보완 필요 | "
         "✅ 항목마다 결과 하나: [PR #1|https://e.com/1] 링크 밖 x/y \\\\❌ 끝났다고 판단할 기준: 둘째 줄 |"
     ) in table
 
@@ -1012,11 +1014,11 @@ def test_gate_note_names_doc_review_checks(render, ja, tmp_path, slack):
     body = j.comments[0][1]
     assert (
         "* 문서화 리뷰에 보완 필요 항목이 있어 통과에서 보류로 바꿈: "
-        "T5(예상 산출물을 결과 하나씩 나눴는가), T6(진행 중 결과와 판단을 comment로 남겼는가)" in body
+        "T5(예상 산출물 항목마다 결과가 하나인가), T6(진행 중 결과와 판단을 comment로 남겼는가)" in body
     )
     assert body.index("T5(") < body.index("*검사 항목*")
     assert (
-        "\n• 보완 필요: 예상 산출물을 결과 하나씩 나눴는가\n• 보완 필요: 진행 중 결과와 판단을 comment로 남겼는가\n"
+        "\n• 보완 필요: 예상 산출물 항목마다 결과가 하나인가\n• 보완 필요: 진행 중 결과와 판단을 comment로 남겼는가\n"
         in slack[0]
     )
 
@@ -1065,9 +1067,9 @@ def test_doc_review_comment_lists_t9_after_t8(jv, jcm, ji):
     t8 = jv.check_t8(EXPECTED, [ITEMS[0], REASONED], [])
     t9 = {"id": "T9", "result": "pass", "detail": "진행 배경, 예상 산출물, 결과 산출물이 이어짐"}
     text = jcm.doc_review_comment([t9, t8], [], "")  # 넘긴 순서와 달리 표는 T8 다음에 T9를 보인다
-    assert "| 결과 산출물이 진행 배경에 답하는가 (T9) | ✅ 만족 |" in text
+    assert "| 진행 배경의 목적이 예상 산출물과 결과로 이어지는가 (T9) | ✅ 만족 |" in text
     assert text.index("미달성·초과 달성 항목에 사유가 있는가 (T8)") < text.index(
-        "결과 산출물이 진행 배경에 답하는가 (T9)"
+        "진행 배경의 목적이 예상 산출물과 결과로 이어지는가 (T9)"
     )
     assert ji.DOC_CHECKS["Task"][-2:] == ("T8", "T9")
 
@@ -1083,7 +1085,7 @@ def test_validate_verdict_accepts_t9_feedback_and_reports_missing_t9(render, ja,
     render.write_out(out, "INNO-17", no_t9, "* 요약")
     summ = ja.Summary(str(tmp_path / "summary.md"))
     ja.apply_issue(render.FakeJira({"INNO-17": ""}), ctx / "INNO-17", out, "review", False, "acc-lead", summ)
-    assert "문서화 리뷰 항목 누락: T9(결과 산출물이 진행 배경에 답하는가)" in summ.rows[0]
+    assert "문서화 리뷰 항목 누락: T9(진행 배경의 목적이 예상 산출물과 결과로 이어지는가)" in summ.rows[0]
 
 
 def assert_only_failed_run(j):
@@ -1272,6 +1274,7 @@ def test_t3_mismatch_when_already_review_request(render, ja, tmp_path):
     head = body.split("*검사 항목*")[0]
     assert "검수 결과: *검토 요청*" in head and "(T3) 결과에 따라" not in head
     assert "| 예상 산출물마다 결과가 대응하는가 (T3) | ❌ 보완 필요 |" in body
+    assert "❌ 예상 산출물과 결과의 번호 대응: 예상 산출물 번호(1, 2)와 CI agent 출력 번호(1)가 다름." in body
 
 
 def test_tldr_label_not_found_is_reported(render, ja, tmp_path):
@@ -1286,6 +1289,52 @@ def test_tldr_label_not_found_is_reported(render, ja, tmp_path):
     ja.apply_issue(j, ctx / "INNO-17", out, "review", False, "", summ)
     assert "TL;DR의 검수 결과 표시를 찾지 못해 바꾸지 않음" in summ.rows[0]
     assert all("TL;DR의 검수 결과 표시" not in body for _, body in j.comments)
+
+
+def test_t3_pass_cell_is_criteria_line(render, ja, tmp_path):
+    """T3(apply_issue가 계산)는 하위 기준 줄 꼴이다."""
+    ctx, out = tmp_path / "ctx", tmp_path / "out"
+    render.write_issue(ctx, "INNO-17", "Task", EXPECTED, {})
+    v = render.task_verdict("INNO-17", "review", "pass")
+    v["items"] = ITEMS
+    render.write_out(out, "INNO-17", v, "* 요약")
+    j = render.FakeJira({"INNO-17": ""})
+    ja.apply_issue(j, ctx / "INNO-17", out, "review", False, "", ja.Summary(str(tmp_path / "summary.md")))
+    assert "| ✅ 예상 산출물과 결과의 번호 대응: 예상 산출물 2개에 결과가 모두 대응함 |" in j.comments[0][1]
+
+
+def test_t3_na_cell_is_detail(render, ja, tmp_path):
+    """예상 산출물이 없으면 T3은 해당 없음이고 내용 칸은 detail 한 줄이다."""
+    ctx, out = tmp_path / "ctx", tmp_path / "out"
+    render.write_issue(ctx, "INNO-17", "Task", [], {})
+    v = render.task_verdict("INNO-17", "review", "pass")
+    v["items"] = []
+    render.write_out(out, "INNO-17", v, "* 요약")
+    j = render.FakeJira({"INNO-17": ""})
+    ja.apply_issue(j, ctx / "INNO-17", out, "review", False, "", ja.Summary(str(tmp_path / "summary.md")))
+    assert "(T3) | ➖ 해당 없음 | 예상 산출물이 없어 대응할 수 없음 |" in j.comments[0][1]
+
+
+def test_agent_criteria_on_script_check_dropped(render, ja, tmp_path):
+    """CI agent가 스크립트 검사(SCRIPT_CRITERIA)에 적은 criteria는 검사 표에 쓰지 않고 detail을 쓴다."""
+    ctx, out = tmp_path / "ctx", tmp_path / "out"
+    render.write_issue(ctx, "INNO-17", "Task", EXPECTED, {})
+    v = render.task_verdict("INNO-17", "review", "pass")
+    v["items"] = ITEMS
+    v["checks"].append(
+        {
+            "id": "I1",
+            "result": "pass",
+            "detail": "유형 선택됨",
+            "criteria": [{"key": "kind", "met": "fail", "note": "n"}],
+        }
+    )
+    render.write_out(out, "INNO-17", v, "* 요약")
+    j = render.FakeJira({"INNO-17": ""})
+    ja.apply_issue(j, ctx / "INNO-17", out, "review", False, "", ja.Summary(str(tmp_path / "summary.md")))
+    body = j.comments[0][1]
+    assert "(I1) | ✅ 만족 | 유형 선택됨 |" in body
+    assert "❌ 이슈 유형 선택" not in body
 
 
 # 늦게 남긴 stop 사유(R4). stop 2026-09-08 18:00, 다음 상태 변경 2026-09-10 09:30
@@ -1361,11 +1410,17 @@ def test_stop_events_marked_comment_before_stop_is_not_reason(jp):
 def test_check_r4_late_reason_passes_with_both_dates(jp):
     marked = human_comment("2026-09-25T11:00:00.000+0900", "stop 사유: 고객사 데이터 대기", 1)
     r4 = jp.check_r4(jp.stop_events(STOP_CHANGES, [marked], NOW))
-    assert r4 == {"result": "pass", "detail": R4_LATE_DETAIL, "late": True}
+    assert r4 == {
+        "result": "pass",
+        "detail": R4_LATE_DETAIL,
+        "criteria": [{"key": "reason", "met": "pass", "note": R4_LATE_DETAIL}],
+        "late": True,
+    }
     on_time = human_comment("2026-09-09T10:00:00.000+0900", "데이터 대기", 2)
     assert jp.check_r4(jp.stop_events(STOP_CHANGES, [on_time], NOW)) == {
         "result": "pass",
         "detail": "stop 1회 모두 사유 comment 있음",
+        "criteria": [{"key": "reason", "met": "pass", "note": "stop 1회 모두 사유 comment 있음"}],
     }
     # 링크가 없는 comment 하나가 사유 없는 stop 두 개를 함께 인정함. 여러 개는 "; "로 이음
     changes = [
@@ -2532,9 +2587,14 @@ def test_task_pass_with_failed_t1_or_t2_turns_into_hold(render, ja, jv, tmp_path
 @pytest.mark.parametrize(
     ("desc", "attachments", "cid", "detail"),
     [
-        (bug_desc(BUG_INFO | {"발생 장비": ""}, PROBLEM, TOBE), 1, "B1", "기본 정보 중 비어 있는 항목 1개(발생 장비)"),
-        (bug_desc(BUG_INFO, PROBLEM, TOBE), 0, "B1", "첨부 파일 0개"),
-        (bug_desc(BUG_INFO, PROBLEM, "(정상 동작에 대한 설명)"), 1, "B2", "개선(To-Be) 내용 0줄"),
+        (
+            bug_desc(BUG_INFO | {"발생 장비": ""}, PROBLEM, TOBE),
+            1,
+            "B1",
+            "❌ 기본 정보 항목: 비어 있는 항목 1개(발생 장비)",
+        ),
+        (bug_desc(BUG_INFO, PROBLEM, TOBE), 0, "B1", "❌ 첨부 파일: 0개"),
+        (bug_desc(BUG_INFO, PROBLEM, "(정상 동작에 대한 설명)"), 1, "B2", "❌ 개선(To-Be) 내용: 0줄"),
     ],
     ids=["BG-1 기본 정보 일부 비어 있음(B1)", "BG-2 첨부 파일 없음(B1)", "BG-4 개선(To-Be) 비어 있음(B2)"],
 )

@@ -39,14 +39,14 @@ CHECK_NAMES = {
     "T2": "진행 배경을 작성했는가",
     "T3": "예상 산출물마다 결과가 대응하는가",
     "T4": "진행 배경을 구체적으로 작성했는가",
-    "T5": "예상 산출물을 결과 하나씩 나눴는가",
+    "T5": "예상 산출물 항목마다 결과가 하나인가",
     "T6": "진행 중 결과와 판단을 comment로 남겼는가",
     "T7": "sub-task마다 목적과 결과를 기록했는가",
     "T8": "미달성·초과 달성 항목에 사유가 있는가",
-    "T9": "결과 산출물이 진행 배경에 답하는가",
+    "T9": "진행 배경의 목적이 예상 산출물과 결과로 이어지는가",
     "B1": "기본 정보와 문제(As-Is)를 작성하고 파일을 첨부했는가",
     "B2": "개선(To-Be)을 작성했는가",
-    "B3": "원인과 해결에 근거 링크가 있는가",
+    "B3": "원인과 해결에 근거가 있는가",
     "B4": "To-Be 동작을 확인한 comment가 있는가",
     "B5": "다른 사람이 재현할 수 있게 문제를 작성했는가",
     "B6": "원인을 찾은 과정을 기록했는가",
@@ -67,7 +67,8 @@ CHECK_NAMES = {
 CHECK_ORDER = {cid: i for i, cid in enumerate(CHECK_NAMES)}
 # CI agent가 판단하는 검사의 하위 기준: 검사 ID -> ((하위 기준 키, 하위 기준 이름), ...). 순서가 검사 표 내용 칸의 줄 순서다.
 # 정의는 prompts/review.md와 prompts/types/<work type>/review.md의 하위 기준표와 같다(tests/jira/test_check_criteria.py가 확인).
-# R5는 첨부별 줄(ATTACHMENT_LINE)을 쓰므로 여기에 없다. 스크립트가 계산하는 검사(T1, T2, T3, T8, R4, A2, B1, B2, I1, I2)도 없다
+# R5는 첨부별 줄(ATTACHMENT_LINE)을 쓰므로 여기에 없다. 스크립트가 계산하는 검사(T1, T2, T3, T8, R4, A2, B1, B2, I1, I2)의
+# 하위 기준은 SCRIPT_CRITERIA에 있다
 CHECK_CRITERIA: dict[str, tuple[tuple[str, str], ...]] = {
     "T4": (
         ("why", "이 일을 하는 이유"),
@@ -79,8 +80,8 @@ CHECK_CRITERIA: dict[str, tuple[tuple[str, str], ...]] = {
         ("done", "끝났다고 판단할 기준"),
     ),
     "T6": (
-        ("interim", "작업 중 결과나 판단을 적은 comment"),
-        ("timing", "작업 기간 중 고르게 남긴 comment"),
+        ("interim", "작업 중 결과나 판단을 적은 사람 comment"),
+        ("timing", "작업 기간 중 나눠 남긴 사람 comment"),
         ("change", "방향을 바꾼 이유"),
     ),
     "T7": (
@@ -89,12 +90,12 @@ CHECK_CRITERIA: dict[str, tuple[tuple[str, str], ...]] = {
     ),
     "T9": (
         ("plan", "예상 산출물이 배경의 목적에 맞음"),
-        ("trail", "진행 기록이 어느 예상 산출물의 작업인지 보임"),
-        ("answer", "결과가 배경의 목적에 답함"),
+        ("trail", "작업 중 사람 comment가 어느 예상 산출물의 작업인지 보임"),
+        ("answer", "결과가 배경의 목적을 이룸"),
     ),
     "B3": (
         ("cause", "원인의 근거 링크"),
-        ("fix", "해결의 근거 링크"),
+        ("fix", "해결의 근거 링크나 배포 정보"),
     ),
     "B4": (("confirm", "해결 뒤 사람이 남긴 확인 comment"),),
     "B5": (
@@ -125,6 +126,29 @@ CHECK_CRITERIA: dict[str, tuple[tuple[str, str], ...]] = {
         ("decision", "결정 이유 comment"),
     ),
     "R3": (("human", "담당자가 작성한 description과 comment"),),
+}
+# 스크립트가 계산하는 검사의 하위 기준. 꼴은 CHECK_CRITERIA와 같다. 각 검사의 criteria(항목마다 key, met, note)는 검사 함수가 만들고
+# (src/jira/precheck/template.py, src/jira/precheck/history.py, src/jira/verdict.py의 check_t8, src/jira/issue.py의 apply_issue),
+# result는 계산하던 그대로이고 하위 기준의 met와 어긋나지 않는다. 검사 전체가 n/a이거나 I1이 unknown이면 criteria를 넣지 않는다.
+# CI agent 출력의 검증과 result 재계산(verdict.py의 validate_verdict, apply_criteria_results)은 CHECK_CRITERIA의 검사만 대상으로 한다
+SCRIPT_CRITERIA: dict[str, tuple[tuple[str, str], ...]] = {
+    "T1": (("items", "예상 산출물 항목"),),
+    "T2": (("lines", "진행 배경 내용"),),
+    "T3": (("match", "예상 산출물과 결과의 번호 대응"),),
+    "T8": (
+        ("miss", "미달성 항목의 사유"),
+        ("extra", "초과 달성 항목의 사유"),
+    ),
+    "B1": (
+        ("info", "기본 정보 항목"),
+        ("problem", "문제(As-Is) 내용"),
+        ("attachment", "첨부 파일"),
+    ),
+    "B2": (("tobe", "개선(To-Be) 내용"),),
+    "I1": (("kind", "이슈 유형 선택"),),
+    "I2": (("body", "이슈 내용"),),
+    "R4": (("reason", "stop 사유 comment"),),
+    "A2": (("unchanged", "완료 기준 유지"),),
 }
 CRITERIA_MARK = {"pass": "✅", "fail": "❌", "n/a": "➖"}  # 하위 기준 판정(met)의 표시
 CRITERIA_LINE = "{mark} {name}: {note}"  # 검사 표 내용 칸의 하위 기준 한 줄
