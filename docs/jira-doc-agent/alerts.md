@@ -139,9 +139,13 @@ jira-doc의 알림은 즉시, 주간, 월간, 분기, 연간의 다섯 주기로
   2. Task의 달성 요약 줄(예: "예상 산출물 2개 중 2개 달성")
   3. CI agent가 작성한 `verdict.slack`(3개까지)
      - `verdict.slack`: CI agent 구조화 출력(`schemas/agent-output.json`)의 요점 필드
-  4. stop 사유를 늦게 남겼으면 "stop 사유 뒤늦게 작성"
+  4. R4 결과가 "늦게 기록"이면 "stop 사유 뒤늦게 작성"
+     - 늦게 기록: stop 뒤 다음 상태 변경 전까지 사람 comment가 없고, 그 뒤에 "stop 사유:"로 시작하는 comment를 남긴 경우
+     - 근거: `scripts/src/jira/precheck/history.py`의 `stop_events`
 - 스크립트는 요점을 아래처럼 다룬다(`review_slack_reasons`).
-  - `verdict.slack`이 비면 보류에만 보완이 필요한 검사 이름을 적는다.
+  - `verdict.slack`이 비어 있고 검수 결과가 보류일 때만 보완이 필요한 검사 이름을 적는다.
+    - 꼴: "보완 필요: {검사 이름}"(`scripts/src/constant/slack.py`의 `SLACK_CHECK_FIX`)
+    - 예: "보완 필요: 진행 배경을 작성했는가"
   - 같은 문구는 한 번만 적는다.
 - 스크립트는 요청 목록을 적지 않는다(`scripts/src/jira/slack.py`의 `review_slack_text`).
   - 요청 목록: 담당자에게 보내는 보완 요청(CI agent의 `requests`)

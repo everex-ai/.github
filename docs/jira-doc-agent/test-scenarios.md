@@ -60,7 +60,7 @@
 - Atlassian MCP: Claude가 Jira를 조회하는 연결 도구
   - MCP: Model Context Protocol
 - 아래 용어는 README "용어" 절(`docs/jira-doc-agent/README.md:40-145`)의 뜻을 따른다.
-  - CI agent, 검수 결과, 검사 ID, 스크립트 검사
+  - CI agent, 검수 결과, 검사 ID, 스크립트 검사, 하위 기준
   - 문서화 리뷰, 관찰 모드와 게이트 모드
   - request 전환, stop 전환, `end` 전환, F1–F4
 - 팀장 전환: 팀장이 ready-to-done ticket의 상태를 바꾸는 전환
@@ -76,15 +76,32 @@
 
 | 검사 ID | 뜻 |
 |---|---|
-| T1, T2, T3 | Task 예상 산출물 작성, 진행 배경 작성, 예상 산출물과 결과 산출물의 1:1 대응 |
-| T4–T9 | Task 문서화 리뷰: 진행 배경 충실도, 예상 산출물 분할 단위, 진행 기록 comment, sub-task 기록, 초과 달성·미달성 사유, 진행 배경부터 결과까지의 연결 |
-| B1–B4 | Bug 기본 정보·첨부, 개선(To-Be) 작성, 원인·해결 근거 링크, To-Be 동작 확인 comment |
-| B5–B7 | Bug 문서화 리뷰: 문제(As-Is) 재현 정보, 원인 분석 기록, 해결 확인 기록 |
-| I1–I3 | Issue 이슈 유형 선택, 이슈 내용 작성, 대응 결과의 근거 |
-| I4, I5 | Issue 문서화 리뷰: 이슈 내용 충실도, 논의와 결정 기록 |
-| R2 | 1년 뒤에도 이해 가능한 기록(근거 링크 포함) |
-| R4 | stop 사유 comment |
-| A1, A2, A3 | In Progress 5영업일 무활동, 완료 기준의 사후 변경, ready-to-done 3영업일 대기 |
+| T1 | 예상 산출물을 작성했는가 |
+| T2 | 진행 배경을 작성했는가 |
+| T3 | 예상 산출물마다 결과가 대응하는가 |
+| T4 | Task 문서화 리뷰: 진행 배경을 구체적으로 작성했는가 |
+| T5 | Task 문서화 리뷰: 예상 산출물을 결과 하나씩 나눴는가 |
+| T6 | Task 문서화 리뷰: 진행 중 결과와 판단을 comment로 남겼는가 |
+| T7 | Task 문서화 리뷰: sub-task마다 목적과 결과를 기록했는가 |
+| T8 | Task 문서화 리뷰: 미달성·초과 달성 항목에 사유가 있는가 |
+| T9 | Task 문서화 리뷰: 결과 산출물이 진행 배경에 답하는가 |
+| B1 | 기본 정보와 문제(As-Is)를 작성하고 파일을 첨부했는가 |
+| B2 | 개선(To-Be)을 작성했는가 |
+| B3 | 원인과 해결에 근거 링크가 있는가 |
+| B4 | To-Be 동작을 확인한 comment가 있는가 |
+| B5 | Bug 문서화 리뷰: 다른 사람이 재현할 수 있게 문제를 작성했는가 |
+| B6 | Bug 문서화 리뷰: 원인을 찾은 과정을 기록했는가 |
+| B7 | Bug 문서화 리뷰: 해결을 확인한 방법을 기록했는가 |
+| I1 | 이슈 유형을 선택했는가 |
+| I2 | 이슈 내용을 작성했는가 |
+| I3 | 대응 결과에 근거가 있는가 |
+| I4 | Issue 문서화 리뷰: 이슈를 제기한 이유와 결정할 것을 작성했는가 |
+| I5 | Issue 문서화 리뷰: 검토한 대안과 결정 이유를 기록했는가 |
+| R2 | 1년 뒤에도 이해할 수 있게 기록했는가(link 하위 기준: 결과마다 확인 링크) |
+| R4 | stop 사유를 comment로 남겼는가 |
+| A1 | 영업일 기준 5일 이상 활동 없음 |
+| A2 | request 전환 뒤 완료 기준을 바꾸지 않았는가 |
+| A3 | ready-to-done 영업일 기준 3일 이상 대기 |
 
 - 근거: `docs/jira-doc-agent/README.md:106-116`, `:558-561`
 - 문서화 리뷰 기준표: `prompts/types/task/review.md:30-35`
@@ -315,8 +332,10 @@ Bug는 원인·해결 근거 링크와 To-Be 동작 확인 comment가 있어야 
 - BG-3에서 문제(As-Is)는 1줄 이상이라 B1은 만족이다.
   - B1은 문제 구역에 내용 1줄 이상을 요구한다(`scripts/src/jira/precheck/template.py:77-110`).
 - BG-6, BG-10은 CI agent의 판정을 확인하는 시나리오다.
-  - B3, B4는 CI agent가 판단하고 apply.py가 다시 정하지 않는다.
-    - 근거: `docs/jira-doc-agent/README.md:311-316`
+  - B3, B4는 아래처럼 처리한다.
+    - 근거: README "`scripts/apply.py`가 검수 결과를 다시 정하는 경우" 절
+    - CI agent가 하위 기준을 판정하고, apply.py는 그 판정에서 검사 결과만 계산한다.
+    - 검사 결과가 보완 필요인데 CI agent가 검수 결과를 통과로 내면, apply.py가 검수 결과를 보류로 바꾼다.
   - 실행자는 검사 표의 B3, B4와 검수 결과가 서로 맞는지 확인한다.
 - 실행자는 BG-13을 TK-18과 같은 순서로 만든다.
 - L1 테스트
@@ -351,7 +370,9 @@ Issue는 대응 결과(수용, 반려, 이관)와 이유, 근거가 있어야 �
   - A2는 Task와 Bug만 계산한다(`docs/jira-doc-agent/README.md:298`).
 - IS-1의 취소선 처리 근거: `scripts/src/jira/precheck/template.py:20`
 - IS-10은 CI agent의 판정을 확인하는 시나리오다.
-  - I3도 apply.py가 다시 정하지 않는다(`docs/jira-doc-agent/README.md:311-316`).
+  - I3는 아래처럼 처리한다(README "`scripts/apply.py`가 검수 결과를 다시 정하는 경우" 절).
+    - CI agent가 하위 기준을 판정하고, apply.py는 그 판정에서 검사 결과만 계산한다.
+    - 검사 결과가 보완 필요인데 CI agent가 검수 결과를 통과로 내면, apply.py가 검수 결과를 보류로 바꾼다.
 - L1 테스트
   - IS-1: 기존 `test_issue_type_counts_struck_item_as_selected`(`tests/jira/test_render.py:1692`)
   - IS-2: `test_issue_content_i2_boundary_is_40_chars_for_one_line`(`tests/jira/test_render.py:2480`)

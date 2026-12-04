@@ -5,6 +5,13 @@ from __future__ import annotations
 from src.dev.samples.fake_jira import comment_url
 
 ASSIGNEE, LEAD = "acc-assignee", "acc-lead"
+
+
+def crit(*rows: tuple[str, str, str]) -> list[dict]:
+    """하위 기준 판정(criteria) 목록. 행은 (하위 기준 키, met, note)."""
+    return [{"key": key, "met": met, "note": note} for key, met, note in rows]
+
+
 TASK_DESC = """h2. 진행 배경
 * export 오류로 고객 불만 2건이 접수되어 원인 확인과 재발 방지가 필요함
 * 관련 task: INNO-12
@@ -51,46 +58,67 @@ TASK_EXTRA = [
     },
 ]
 TASK_FEEDBACK = [
-    {"id": "T4", "points": ["평가 지표를 바꾸게 된 계기(고객 불만 2건)가 적혀 있어 이유가 분명함"]},
+    {"id": "T5", "request": "예상 산출물 3번에 끝났다고 판단할 기준(대상 기기, 허용 지연) 추가 필요"},
+    {"id": "T6", "request": "진행 중 나온 중간 수치와 방향을 바꾼 이유 comment 필요"},
+]
+TASK_CHECKS = [
+    {
+        "id": "R2",
+        "result": "pass",
+        "criteria": crit(
+            ("why", "n/a", "Task는 진행 배경을 T4가 확인함"),
+            ("link", "pass", "결과마다 PR 또는 comment 링크 있음"),
+            ("decision", "n/a", "결정 사항 없음"),
+        ),
+    },
+    {
+        "id": "R3",
+        "result": "pass",
+        "criteria": crit(("human", "pass", "담당자 description과 comment 모두 개조식")),
+    },
+    {
+        "id": "T4",
+        "result": "pass",
+        "criteria": crit(
+            ("why", "pass", "고객 불만 2건이 접수되어 재발 방지 필요"),
+            ("target", "pass", "export 오류의 원인 확인과 재발 방지"),
+            ("context", "pass", "관련 task INNO-12가 진행 배경에 있음"),
+        ),
+    },
     {
         "id": "T5",
-        "points": [
-            "1번 항목은 결과 하나로 나뉨",
-            "3번 'ONNX 변환'은 끝났다고 판단할 기준(대상 기기, 허용 지연)이 없음",
-        ],
-        "request": "예상 산출물 3번에 끝났다고 판단할 기준(대상 기기, 허용 지연) 추가 필요",
+        "result": "fail",
+        "criteria": crit(
+            ("single", "pass", "예상 산출물 3개 모두 결과 하나씩"),
+            ("done", "fail", "3번 'ONNX 변환'에 끝났다고 판단할 기준 없음"),
+        ),
     },
     {
         "id": "T6",
-        "points": [
-            "작업 기간(첫 in-progress(진행 중 상태) 전환부터 마지막 request 전환(담당자의 완료 요청)까지) 영업일 기준 8일 동안 "
-            "사람 comment 1건(request 전환 당일)뿐이라 중간 결과와 방향 변경 이유를 알 수 없음"
-        ],
-        "request": "진행 중 나온 중간 수치와 방향을 바꾼 이유 comment 필요",
+        "result": "fail",
+        "criteria": crit(
+            ("interim", "fail", "사람 comment 1건이 request 전환 당일뿐"),
+            ("timing", "fail", "영업일 기준 8일 중 comment는 마지막 1일뿐"),
+            ("change", "n/a", "방향이나 범위를 바꾼 기록 없음"),
+        ),
     },
     {
         "id": "T7",
-        "points": [
-            f"INNO-18은 결과 comment([comment 2026-09-14|{comment_url('INNO-18', 10150)}])와 "
-            "PR([PR #47 export 테스트 추가|https://github.com/everex-ai/repo/pull/47])이 있음"
-        ],
+        "result": "pass",
+        "criteria": crit(
+            ("purpose", "pass", "INNO-18 description에 무엇을 왜 하는지 있음"),
+            ("result", "pass", "INNO-18 결과 comment와 PR 있음"),
+        ),
     },
     {
         "id": "T9",
-        "points": [
-            "진행 배경의 export 오류 재발 방지 요구에 예상 산출물 1번(재현 테스트 추가)이 대응하고, 결과도 "
-            "[PR #42 export 오류 수정|https://github.com/everex-ai/repo/pull/42]의 테스트 병합으로 이어짐"
-        ],
+        "result": "pass",
+        "criteria": crit(
+            ("plan", "pass", "재현 테스트 추가가 재발 방지 요구에 맞음"),
+            ("trail", "pass", "진행 기록이 예상 산출물 1번에 대응함"),
+            ("answer", "pass", "PR #42 테스트 병합이 요구에 답함"),
+        ),
     },
-]
-TASK_CHECKS = [
-    {"id": "R2", "result": "pass", "detail": "결과마다 PR 또는 comment 링크 있음"},
-    {"id": "R3", "result": "pass", "detail": "agent 구역(결과 산출물 구역과 TL;DR)을 개조식으로 작성함"},
-    {"id": "T4", "result": "pass", "detail": "진행 배경에 이유와 선행 task 있음"},
-    {"id": "T5", "result": "fail", "detail": "3번 항목의 완료 기준 없음"},
-    {"id": "T6", "result": "fail", "detail": "작업 기간 중 사람 comment 1건"},
-    {"id": "T7", "result": "pass", "detail": "sub-task 기록 있음"},
-    {"id": "T9", "result": "pass", "detail": "진행 배경, 예상 산출물, 결과 산출물이 이어짐"},
 ]
 TASK_REQUESTS = [
     "평가 리포트 링크, 데이터 규모, 오류율 계산 방법 comment 필요",
@@ -162,13 +190,55 @@ LATE_REASON = {
     "body": "stop 사유: 고객사 검증 데이터 전달을 기다리느라 작업을 멈춤",
 }
 BUG_CHECKS = [
-    {"id": "B3", "result": "pass", "detail": "원인과 해결에 PR 링크 있음"},
-    {"id": "B4", "result": "fail", "detail": "해결 뒤 To-Be 동작 확인 comment 없음"},
-    {"id": "B5", "result": "pass", "detail": "문제(As-Is)와 기본 정보로 재현 조건을 알 수 있음"},
-    {"id": "B6", "result": "pass", "detail": "원인을 찾은 과정이 PR 본문에 있음"},
-    {"id": "B7", "result": "fail", "detail": "해결 뒤 To-Be 확인 기록 없음"},
-    {"id": "R2", "result": "pass", "detail": "원인과 해결마다 링크 있음"},
-    {"id": "R3", "result": "pass", "detail": "agent 구역(TL;DR)을 개조식으로 작성함"},
+    {
+        "id": "B3",
+        "result": "pass",
+        "criteria": crit(
+            ("cause", "pass", "원인에 PR #51 링크 있음"),
+            ("fix", "pass", "해결에 PR #51 링크 있음"),
+        ),
+    },
+    {
+        "id": "B4",
+        "result": "fail",
+        "criteria": crit(("confirm", "fail", "해결 뒤 사람이 남긴 확인 comment 없음")),
+    },
+    {
+        "id": "B5",
+        "result": "pass",
+        "criteria": crit(
+            ("steps", "pass", "기본 정보의 장비와 계정으로 재현 가능"),
+            ("condition", "pass", "발생 장비 Galaxy S24, 계정 qa01"),
+            ("frequency", "n/a", "한 번 발생한 오류라 빈도 해당 없음"),
+        ),
+    },
+    {
+        "id": "B6",
+        "result": "pass",
+        "criteria": crit(("process", "pass", "원인을 찾은 과정이 PR 본문에 있음")),
+    },
+    {
+        "id": "B7",
+        "result": "fail",
+        "criteria": crit(
+            ("env", "fail", "반영 버전과 환경 기록 없음"),
+            ("method", "fail", "To-Be 동작 확인 방법 기록 없음"),
+        ),
+    },
+    {
+        "id": "R2",
+        "result": "pass",
+        "criteria": crit(
+            ("why", "pass", "문제(As-Is)에 export 실패 현상이 있음"),
+            ("link", "pass", "원인과 해결마다 PR 링크 있음"),
+            ("decision", "n/a", "결정 사항 없음"),
+        ),
+    },
+    {
+        "id": "R3",
+        "result": "pass",
+        "criteria": crit(("human", "pass", "담당자 description을 개조식으로 작성함")),
+    },
 ]
 BUG_DESC_OLD = """h2. 기본 정보
 * 발생 기기/서비스: 포즈 추정 앱
@@ -210,39 +280,59 @@ h2. 첨부 자료(필수)
 * csv-export-error.png
 """
 BUG_DOC_CHECKS = [
-    {"id": "B3", "result": "pass", "detail": "원인과 해결에 PR 링크 있음"},
-    {"id": "B4", "result": "pass", "detail": "해결 뒤 To-Be 동작을 확인한 사람 comment 있음"},
-    {"id": "B5", "result": "fail", "detail": "문제(As-Is)에 재현 절차, 조건, 빈도 없음"},
-    {"id": "B6", "result": "pass", "detail": "원인을 찾은 과정 comment 있음"},
-    {"id": "B7", "result": "fail", "detail": "To-Be 확인 comment에 반영 버전, 환경, 확인 방법 없음"},
-    {"id": "R2", "result": "pass", "detail": "원인과 해결마다 링크 있음"},
-    {"id": "R3", "result": "pass", "detail": "agent 구역(TL;DR)을 개조식으로 작성함"},
-]
-BUG_FEEDBACK = [
+    {
+        "id": "B3",
+        "result": "pass",
+        "criteria": crit(
+            ("cause", "pass", "원인에 PR #51 링크 있음"),
+            ("fix", "pass", "해결에 PR #51 링크 있음"),
+        ),
+    },
+    {
+        "id": "B4",
+        "result": "pass",
+        "criteria": crit(("confirm", "pass", "해결 뒤 사람 comment(2026-09-17) 있음")),
+    },
     {
         "id": "B5",
-        "points": [
-            "기본 정보에 발생 기기/서비스, 발생 일자, 발생 장비, 발생 계정이 모두 채워져 있음",
-            "문제(As-Is)에 'CSV export 안 됨'이라는 현상만 있고 어느 화면에서 무엇을 눌렀는지, 매번 일어나는지가 없음",
-        ],
-        "request": "문제(As-Is)에 재현 절차(화면과 조작 순서), 발생 조건, 발생 빈도 작성 필요",
+        "result": "fail",
+        "criteria": crit(
+            ("steps", "fail", "'CSV export 안 됨' 현상만 있고 조작 순서 없음"),
+            ("condition", "pass", "발생 장비 Windows 11 PC, 계정 qa02"),
+            ("frequency", "fail", "매번 일어나는지 알 수 없음"),
+        ),
     },
     {
         "id": "B6",
-        "points": [
-            f"원인 분석 comment([comment 2026-09-15|{comment_url('INNO-33', 10210)}])에 오류 로그와 재현 결과가 함께 있어 "
-            "원인을 찾은 과정이 분명함"
-        ],
+        "result": "pass",
+        "criteria": crit(("process", "pass", "오류 로그와 재현 결과가 comment에 있음")),
     },
     {
         "id": "B7",
-        "points": [
-            "해결 PR([PR #51 CSV export 인코딩 수정|https://github.com/everex-ai/repo/pull/51]) 병합 뒤 사람 comment"
-            f"([comment 2026-09-17|{comment_url('INNO-33', 10220)}])는 '확인함' 한 줄뿐이라 어느 버전, 어느 환경에서 "
-            "To-Be 동작을 어떻게 확인했는지 알 수 없음"
-        ],
-        "request": "To-Be 동작을 확인한 반영 버전, 확인 환경, 확인 방법 comment 필요",
+        "result": "fail",
+        "criteria": crit(
+            ("env", "fail", "어느 버전, 어느 환경인지 없음"),
+            ("method", "fail", "'확인함' 한 줄뿐이라 확인 방법 없음"),
+        ),
     },
+    {
+        "id": "R2",
+        "result": "pass",
+        "criteria": crit(
+            ("why", "pass", "문제(As-Is)에 CSV export 실패 현상이 있음"),
+            ("link", "pass", "원인과 해결마다 PR 링크 있음"),
+            ("decision", "n/a", "결정 사항 없음"),
+        ),
+    },
+    {
+        "id": "R3",
+        "result": "pass",
+        "criteria": crit(("human", "pass", "담당자 description을 개조식으로 작성함")),
+    },
+]
+BUG_FEEDBACK = [
+    {"id": "B5", "request": "문제(As-Is)에 재현 절차(화면과 조작 순서), 발생 조건, 발생 빈도 작성 필요"},
+    {"id": "B7", "request": "To-Be 동작을 확인한 반영 버전, 확인 환경, 확인 방법 comment 필요"},
 ]
 BUG_DOC_SUMMARY = f"""* 원인은 CSV 인코딩 처리 누락, 해결은 인코딩 지정으로 2026-09-16 병합됨([PR #51 CSV export 인코딩 수정|https://github.com/everex-ai/repo/pull/51])
 * 해결 뒤 To-Be 동작을 확인했다는 사람 comment 있음([comment 2026-09-17|{comment_url("INNO-33", 10220)}])"""
@@ -258,28 +348,47 @@ h2. 이슈 내용
 * 서버 증설과 모델 경량화 중 무엇으로 대응할지 결정 필요
 """
 ISSUE_CHECKS = [
-    {"id": "I3", "result": "fail", "detail": "대응 결과(다른 task로 이관)에 이관해서 만든 task 키 없음"},
-    {"id": "I4", "result": "pass", "detail": "제기한 이유와 결정이 필요한 것 있음"},
-    {"id": "I5", "result": "fail", "detail": "검토한 대안과 결정 이유 없음"},
-    {"id": "R2", "result": "pass", "detail": "대응 결과에 결정 comment 링크 있음"},
-    {"id": "R3", "result": "pass", "detail": "agent 구역(TL;DR)을 개조식으로 작성함"},
-]
-ISSUE_FEEDBACK = [
+    {
+        "id": "I3",
+        "result": "fail",
+        "criteria": crit(
+            ("result", "pass", "대응 결과가 다른 task로 이관이고 이유 있음"),
+            ("evidence", "fail", "이관해서 만든 task 키가 없음"),
+        ),
+    },
     {
         "id": "I4",
-        "points": [
-            "추론 서버의 GPU 메모리 부족으로 요청이 실패한 사례와 결정이 필요한 것(서버 증설 또는 모델 경량화)이 이슈 내용에 "
-            "있어 제기한 이유가 분명함"
-        ],
+        "result": "pass",
+        "criteria": crit(
+            ("why", "pass", "GPU 메모리 부족으로 요청이 실패한 사례 있음"),
+            ("decide", "pass", "서버 증설과 모델 경량화 중 결정 필요"),
+        ),
     },
     {
         "id": "I5",
-        "points": [
-            f"이관 결정 comment([comment 2026-09-20|{comment_url('INNO-35', 10300)}])에 결정만 있고 검토한 대안"
-            "(서버 증설, 모델 경량화)과 이관을 고른 이유가 없음"
-        ],
-        "request": "검토한 대안과 이관을 결정한 이유 comment 필요",
+        "result": "fail",
+        "criteria": crit(
+            ("options", "fail", "검토한 대안(서버 증설, 모델 경량화) 없음"),
+            ("reason", "fail", "이관을 고른 이유가 comment에 없음"),
+        ),
     },
+    {
+        "id": "R2",
+        "result": "pass",
+        "criteria": crit(
+            ("why", "pass", "이슈 내용에 GPU 메모리 부족 사례가 있음"),
+            ("link", "pass", "대응 결과에 결정 comment 링크 있음"),
+            ("decision", "n/a", "결정 이유는 I5가 확인함"),
+        ),
+    },
+    {
+        "id": "R3",
+        "result": "pass",
+        "criteria": crit(("human", "pass", "담당자 description을 개조식으로 작성함")),
+    },
+]
+ISSUE_FEEDBACK = [
+    {"id": "I5", "request": "검토한 대안과 이관을 결정한 이유 comment 필요"},
 ]
 ISSUE_SUMMARY = (
     "* 대응 결과는 다른 task로 이관하기로 한 결정만 있고 이관해서 만든 task 키가 기록에 없어 보류함"

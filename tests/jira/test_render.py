@@ -118,6 +118,27 @@ def slack(jsl, monkeypatch, tmp_path_factory):
     return sent
 
 
+def with_criteria(checks):
+    """CI agent가 판단하는 검사(CHECK_CRITERIA)에 result에 맞는 criteria를 채운다.
+
+    pass는 모두 pass, fail은 첫 하위 기준만 fail, n/a는 모두 n/a다. 이미 있는 criteria는 result로 다시 만든다.
+    """
+    from src.constant.check import CHECK_CRITERIA
+
+    out = []
+    for c in checks:
+        defined = CHECK_CRITERIA.get(c["id"])
+        if not defined or c.get("result") not in ("pass", "fail", "n/a"):
+            out.append(c)
+            continue
+        mets = [
+            ("fail" if c["result"] == "fail" and i == 0 else "n/a" if c["result"] == "n/a" else "pass")
+            for i in range(len(defined))
+        ]
+        out.append({**c, "criteria": [{"key": k, "met": m, "note": f"{n} {m}"} for (k, n), m in zip(defined, mets)]})
+    return out
+
+
 FORMAL_ENDINGS = ("습니다", "주세요")
 
 EXPECTED = [{"id": "1", "text": "재현 테스트 추가"}, {"id": "2", "text": "오류율 1% 미만"}]
@@ -199,7 +220,7 @@ def test_t8_names_items_and_request(jv):
         t8["request"]
         == "미달성 항목 2번의 달성 근거 또는 미달성 사유, 초과 달성 '대시보드 추가'의 추가 사유 comment 필요"
     )
-    feedback = [{"id": "T5", "points": [], "request": "3번 항목의 완료 기준 추가 필요"}]
+    feedback = [{"id": "T5", "request": "3번 항목의 완료 기준 추가 필요"}]
     checks = [t8, {"id": "T5", "result": "fail"}, {"id": "T6", "result": "pass"}]
     assert jv.doc_requests(checks, feedback) == [t8["request"], "3번 항목의 완료 기준 추가 필요"]
 
@@ -222,7 +243,7 @@ def test_doc_review_comment_first_line(jv, jcm):
     ok = jcm.doc_review_comment([{"id": "T4", "result": "pass", "detail": "a"}], [], "")
     assert ok.startswith("문서화 리뷰 결과(관찰 모드): *통과*\n\n")
     assert "요청 후보" not in ok and "accountid" not in ok
-    assert jcm.doc_review_md("INNO-1", [t8], [])[0] == "### 문서화 리뷰 INNO-1(관찰 모드): 보완 필요"
+    assert jcm.doc_review_md("INNO-1", [t8])[0] == "### 문서화 리뷰 INNO-1(관찰 모드): 보완 필요"
 
 
 @pytest.mark.parametrize(
@@ -600,12 +621,14 @@ def test_failure_slack_text(ja, monkeypatch):
 
 def test_validate_verdict_message_names_doc_review_checks(jv):
     v = {"issueKey": "INNO-1", "mode": "review", "verdict": "pass", "checks": [], "items": [], "extra": []}
-    v |= {"requests": [], "feedback": [{"id": "T8", "points": []}]}  # T8은 apply.py가 계산하므로 feedback에 쓸 수 없음
+    v |= {"requests": [], "feedback": [{"id": "T8", "request": ""}]}  # T8은 apply.py가 계산하므로 feedback에 쓸 수 없음
     err = jv.validate_verdict(v, "review", "INNO-1")
     assert (
-        "진행 배경 충실도 (T4), 예상 산출물 분할 단위 (T5), 진행 기록 comment (T6), sub-task 기록 (T7), "
-        "진행 배경부터 결과 산출물까지의 연결 (T9), 문제(As-Is) 재현 정보 (B5), 원인 분석 기록 (B6), 해결 확인 기록 (B7), "
-        "이슈 내용 충실도 (I4), 논의와 결정 기록 (I5) 중 하나"
+        "진행 배경을 구체적으로 작성했는가 (T4), 예상 산출물을 결과 하나씩 나눴는가 (T5), "
+        "진행 중 결과와 판단을 comment로 남겼는가 (T6), sub-task마다 목적과 결과를 기록했는가 (T7), "
+        "결과 산출물이 진행 배경에 답하는가 (T9), 다른 사람이 재현할 수 있게 문제를 작성했는가 (B5), "
+        "원인을 찾은 과정을 기록했는가 (B6), 해결을 확인한 방법을 기록했는가 (B7), "
+        "이슈를 제기한 이유와 결정할 것을 작성했는가 (I4), 검토한 대안과 결정 이유를 기록했는가 (I5) 중 하나"
     ) in err
     assert "~" not in err
 
@@ -613,7 +636,7 @@ def test_validate_verdict_message_names_doc_review_checks(jv):
 @pytest.mark.parametrize("cid", ["B5", "B6", "B7", "I4", "I5"])
 def test_validate_verdict_accepts_bug_and_issue_feedback(jv, cid):
     v = {"issueKey": "INNO-1", "mode": "review", "verdict": "pass", "checks": [], "items": [], "extra": []}
-    v |= {"requests": [], "feedback": [{"id": cid, "points": ["a"], "request": "b 필요"}]}
+    v |= {"requests": [], "feedback": [{"id": cid, "request": "b 필요"}]}
     assert jv.validate_verdict(v, "review", "INNO-1") is None
 
 
@@ -927,7 +950,7 @@ def test_t3_mismatch_detail(render, ja, tmp_path, slack):
     assert "검수 결과: *검토 요청*" in body
     assert "예상 산출물 번호(1, 2)와 CI agent 출력 번호(1)가 다름. CI agent 출력 오류로 간주해 검토 요청" in body
     assert (
-        "* 예상 산출물과 결과 산출물의 1:1 대응 (T3) 결과에 따라 통과에서 검토 요청으로 바꿈: "
+        "* T3(예상 산출물마다 결과가 대응하는가) 결과에 따라 통과에서 검토 요청으로 바꿈: "
         "예상 산출물과 결과 산출물의 번호가 맞지 않음"
     ) in body
     assert "\n• 예상 산출물 번호가 CI agent 출력과 다름\n" in slack[0]  # Slack 요점에는 짧은 꼴
@@ -937,28 +960,40 @@ def test_check_table_uses_same_labels_for_all_checks(jcm):
     checks = [{"id": "T1", "result": "pass", "detail": "a"}, {"id": "T5", "result": "fail", "detail": "b"}]
     checks.append({"id": "A2", "result": "n/a", "detail": "c"})
     table = jcm.check_table(checks)
-    assert "| 예상 산출물 작성 (T1) | ✅ 만족 | a |" in table
-    assert "| 예상 산출물 분할 단위 (T5) | ❌ 보완 필요 | b |" in table
-    assert "| 완료 기준의 사후 변경 (A2) | ➖ 해당 없음 | c |" in table
+    assert "| 예상 산출물을 작성했는가 (T1) | ✅ 만족 | a |" in table
+    assert "| 예상 산출물을 결과 하나씩 나눴는가 (T5) | ❌ 보완 필요 | b |" in table
+    assert "| request 전환 뒤 완료 기준을 바꾸지 않았는가 (A2) | ➖ 해당 없음 | c |" in table
     assert "통과" not in table and "실패" not in table
 
 
 def test_check_table_keeps_wiki_links_in_cells(jcm):
     link = "[stop 사유 comment 2026-09-25|https://e.com/c?focusedCommentId=1]"
-    checks = [{"id": "R4", "result": "pass", "detail": f"a|b {link} c|d"}, {"id": "T5", "result": "fail"}]
-    feedback = [{"id": "T5", "points": ["[PR #1|https://e.com/1] 링크 밖 x|y", "둘째 줄"]}]
-    table = jcm.check_table(checks, feedback)
-    assert f"| stop 사유 comment (R4) | ✅ 만족 | a/b {link} c/d |" in table  # 링크 안의 "|"는 그대로 둠
-    assert "| 예상 산출물 분할 단위 (T5) | ❌ 보완 필요 | [PR #1|https://e.com/1] 링크 밖 x/y \\\\ 둘째 줄 |" in table
+    t5 = {
+        "id": "T5",
+        "result": "fail",
+        "criteria": [
+            {"key": "single", "met": "pass", "note": "[PR #1|https://e.com/1] 링크 밖 x|y"},
+            {"key": "done", "met": "fail", "note": "둘째 줄"},
+        ],
+    }
+    checks = [{"id": "R4", "result": "pass", "detail": f"a|b {link} c|d"}, t5]
+    table = jcm.check_table(checks)
+    assert f"| stop 사유를 comment로 남겼는가 (R4) | ✅ 만족 | a/b {link} c/d |" in table  # 링크 안의 "|"는 그대로 둠
+    assert (
+        "| 예상 산출물을 결과 하나씩 나눴는가 (T5) | ❌ 보완 필요 | "
+        "✅ 항목마다 결과 하나: [PR #1|https://e.com/1] 링크 밖 x/y \\\\ ❌ 끝났다고 판단할 기준: 둘째 줄 |"
+    ) in table
 
 
 def test_verdict_change_notes_start_with_check_name(render, tmp_path):
     files = {p.name: p.read_text(encoding="utf-8") for p in render.render(tmp_path)}
     bug = files["review-comment-bug-escalate.wiki"].splitlines()
     assert bug[2].startswith(
-        "* 완료 기준의 사후 변경 (A2) 결과에 따라 보류에서 검토 요청으로 바꿈: 마지막 request 전환("
+        "* A2(request 전환 뒤 완료 기준을 바꾸지 않았는가) 결과에 따라 보류에서 검토 요청으로 바꿈: 마지막 request 전환("
     )
-    assert "실패" not in files["review-comment-bug-escalate.wiki"]  # 검사 표와 같은 이름(보완 필요)을 사용함
+    assert (
+        "실패" not in files["review-comment-bug-escalate.wiki"].split("*검사 항목*")[0]
+    )  # 검사 표와 같은 이름(보완 필요)을 사용함
     gate = files["review-comment-task-gate.wiki"]
     # 검수 결과가 이미 보류라 바뀌지 않음
     assert "* 문서화 리뷰에 보완 필요 항목이 있어 통과에서 보류로 바꿈: " not in gate
@@ -976,11 +1011,14 @@ def test_gate_note_names_doc_review_checks(render, ja, tmp_path, slack):
     ja.apply_issue(j, ctx / "INNO-17", out, "review", True, "", ja.Summary(str(tmp_path / "summary.md")))
     body = j.comments[0][1]
     assert (
-        "* 문서화 리뷰에 보완 필요 항목이 있어 통과에서 보류로 바꿈: 예상 산출물 분할 단위 (T5), 진행 기록 comment (T6)"
-        in body
+        "* 문서화 리뷰에 보완 필요 항목이 있어 통과에서 보류로 바꿈: "
+        "T5(예상 산출물을 결과 하나씩 나눴는가), T6(진행 중 결과와 판단을 comment로 남겼는가)" in body
     )
-    assert body.index("(T5)") < body.index("*검사 항목*")
-    assert "\n• 예상 산출물 분할 단위 보완 필요\n• 진행 기록 comment 보완 필요\n" in slack[0]
+    assert body.index("T5(") < body.index("*검사 항목*")
+    assert (
+        "\n• 보완 필요: 예상 산출물을 결과 하나씩 나눴는가\n• 보완 필요: 진행 중 결과와 판단을 comment로 남겼는가\n"
+        in slack[0]
+    )
 
 
 def run_without_output(render, ja, work, mode, missing, verdict="fix", blank=False):
@@ -1027,14 +1065,16 @@ def test_doc_review_comment_lists_t9_after_t8(jv, jcm, ji):
     t8 = jv.check_t8(EXPECTED, [ITEMS[0], REASONED], [])
     t9 = {"id": "T9", "result": "pass", "detail": "진행 배경, 예상 산출물, 결과 산출물이 이어짐"}
     text = jcm.doc_review_comment([t9, t8], [], "")  # 넘긴 순서와 달리 표는 T8 다음에 T9를 보인다
-    assert "| 진행 배경부터 결과 산출물까지의 연결 (T9) | ✅ 만족 |" in text
-    assert text.index("초과 달성·미달성 사유 (T8)") < text.index("진행 배경부터 결과 산출물까지의 연결 (T9)")
+    assert "| 결과 산출물이 진행 배경에 답하는가 (T9) | ✅ 만족 |" in text
+    assert text.index("미달성·초과 달성 항목에 사유가 있는가 (T8)") < text.index(
+        "결과 산출물이 진행 배경에 답하는가 (T9)"
+    )
     assert ji.DOC_CHECKS["Task"][-2:] == ("T8", "T9")
 
 
 def test_validate_verdict_accepts_t9_feedback_and_reports_missing_t9(render, ja, jv, tmp_path):
     v = {"issueKey": "INNO-1", "mode": "review", "verdict": "pass", "checks": [], "items": [], "extra": []}
-    v |= {"requests": [], "feedback": [{"id": "T9", "points": ["a"], "request": "b 필요"}]}
+    v |= {"requests": [], "feedback": [{"id": "T9", "request": "b 필요"}]}
     assert jv.validate_verdict(v, "review", "INNO-1") is None
     no_t9 = render.task_verdict("INNO-17", "review", "fix") | {"items": ITEMS, "extra": []}
     no_t9["checks"] = [c for c in no_t9["checks"] if c["id"] != "T9"]
@@ -1043,7 +1083,7 @@ def test_validate_verdict_accepts_t9_feedback_and_reports_missing_t9(render, ja,
     render.write_out(out, "INNO-17", no_t9, "* 요약")
     summ = ja.Summary(str(tmp_path / "summary.md"))
     ja.apply_issue(render.FakeJira({"INNO-17": ""}), ctx / "INNO-17", out, "review", False, "acc-lead", summ)
-    assert "문서화 리뷰 항목 누락: 진행 배경부터 결과 산출물까지의 연결 (T9)" in summ.rows[0]
+    assert "문서화 리뷰 항목 누락: T9(결과 산출물이 진행 배경에 답하는가)" in summ.rows[0]
 
 
 def assert_only_failed_run(j):
@@ -1231,7 +1271,7 @@ def test_t3_mismatch_when_already_review_request(render, ja, tmp_path):
     body = j.comments[0][1]
     head = body.split("*검사 항목*")[0]
     assert "검수 결과: *검토 요청*" in head and "(T3) 결과에 따라" not in head
-    assert "| 예상 산출물과 결과 산출물의 1:1 대응 (T3) | ❌ 보완 필요 |" in body
+    assert "| 예상 산출물마다 결과가 대응하는가 (T3) | ❌ 보완 필요 |" in body
 
 
 def test_tldr_label_not_found_is_reported(render, ja, tmp_path):
@@ -1427,10 +1467,10 @@ def run_r4_fail(render, ja, jp, work, verdict, requests, mode="review", a2=None)
 def test_r4_fail_adds_request_once_to_hold_comment_not_slack(render, ja, jp, tmp_path, slack, given):
     j, _ = run_r4_fail(render, ja, jp, tmp_path, "pass", given)
     assert j.comments[0][1].count(R4_REQUEST) == 1  # 검수 comment의 요청에는 한 번만 들어감
-    # Slack 메시지에는 요청 목록이 없고, R4 실패는 "stop 사유 comment 보완 필요" 한 줄로만 나옴
+    # Slack 메시지에는 요청 목록이 없고, R4 실패는 "보완 필요: stop 사유를 comment로 남겼는가" 한 줄로만 나옴
     assert slack[0] == (
         f"<@U-LEAD> [보류] <{ISSUE_URL}|INNO-17>\n"
-        "• stop 사유 comment 보완 필요\n"
+        "• 보완 필요: stop 사유를 comment로 남겼는가\n"
         "• 예상 산출물 2개 중 2개 달성\n"
         f"<{ISSUE_URL}?focusedCommentId=10200|검수 comment>"
     )
@@ -1444,7 +1484,7 @@ def test_r4_request_not_added_when_a2_makes_review_request(render, ja, jp, tmp_p
     assert body.startswith("[ai-doc-agent]\n검수 결과: *검토 요청*\n")
     assert R4_REQUEST not in body and "*요청*" not in body  # 검수 comment의 요청
     assert "requests" not in summ.rows[0]  # requests가 비어 있음
-    assert "| stop 사유 comment (R4) | ❌ 보완 필요 |" in body
+    assert "| stop 사유를 comment로 남겼는가 (R4) | ❌ 보완 필요 |" in body
     assert R4_REQUEST not in slack[0]
     assert slack[0].splitlines()[1] == "• request 전환 뒤 완료 기준 바뀜"
 
@@ -1479,14 +1519,14 @@ def test_slack_reasons_show_late_r4_once(jsl, v, itype, items, changes, want):
 
 def test_slack_reasons_order_dedupe_and_limit(jsl):
     late = [{"id": "R4", "result": "pass", "detail": R4_LATE_DETAIL, "late": True}]
-    changes = ["request 전환 뒤 완료 기준 바뀜", "예상 산출물 작성 보완 필요"]
-    agent = ["원인 기록 없음", "예상 산출물 작성 보완 필요", "첨부 로그 파일 없음", "해결 확인 없음"]
+    changes = ["request 전환 뒤 완료 기준 바뀜", "보완 필요: 예상 산출물을 작성했는가"]
+    agent = ["원인 기록 없음", "보완 필요: 예상 산출물을 작성했는가", "첨부 로그 파일 없음", "해결 확인 없음"]
     # 변경 이유, 달성 요약, verdict.slack(같은 문구는 한 번만), 늦은 stop 사유 순서이고 모두 4줄 이내
     # 늦은 stop 사유는 CI agent가 적지 않으므로 자리를 남긴다
     got = jsl.review_slack_reasons("fix", "Task", EXPECTED, ITEMS, [], late, changes, agent)
     assert got == [
         "request 전환 뒤 완료 기준 바뀜",
-        "예상 산출물 작성 보완 필요",
+        "보완 필요: 예상 산출물을 작성했는가",
         "예상 산출물 2개 중 1개 달성",
         "stop 사유 뒤늦게 작성",
     ]
@@ -1494,11 +1534,16 @@ def test_slack_reasons_order_dedupe_and_limit(jsl):
     assert got == [
         "예상 산출물 2개 중 1개 달성",
         "원인 기록 없음",
-        "예상 산출물 작성 보완 필요",
+        "보완 필요: 예상 산출물을 작성했는가",
         "stop 사유 뒤늦게 작성",
     ]
     got = jsl.review_slack_reasons("pass", "Task", EXPECTED, ITEMS, [], [], [], agent)
-    assert got == ["예상 산출물 2개 중 1개 달성", "원인 기록 없음", "예상 산출물 작성 보완 필요", "첨부 로그 파일 없음"]
+    assert got == [
+        "예상 산출물 2개 중 1개 달성",
+        "원인 기록 없음",
+        "보완 필요: 예상 산출물을 작성했는가",
+        "첨부 로그 파일 없음",
+    ]
     # CI agent가 지시를 어기고 늦은 stop 사유를 적어도 한 번만 나옴
     got = jsl.review_slack_reasons("pass", "Bug", [], [], [], late, [], ["stop 사유 뒤늦게 작성", "x"])
     assert got == ["x", "stop 사유 뒤늦게 작성"]
@@ -1519,15 +1564,17 @@ def test_slack_reasons_hold_without_agent_points_names_failed_owner_checks(jsl):
     t1 = {"id": "T1", "result": "fail", "detail": "예상 산출물 구역에 항목 없음"}
     r3 = {"id": "R3", "result": "fail", "detail": "서술형"}  # 담당자가 고칠 수 있는 검사가 아님
     ok = {"id": "T2", "result": "pass", "detail": "있음"}
-    assert jsl.review_slack_reasons("fix", "Bug", [], [], [], [t1, r3, ok], [], []) == ["예상 산출물 작성 보완 필요"]
+    assert jsl.review_slack_reasons("fix", "Bug", [], [], [], [t1, r3, ok], [], []) == [
+        "보완 필요: 예상 산출물을 작성했는가"
+    ]
     assert jsl.review_slack_reasons("fix", "Bug", [], [], [], [t1], [], ["첨부 로그 파일 없음"]) == [
         "첨부 로그 파일 없음"
     ]
     for v in ("pass", "escalate"):  # 통과와 검토 요청에는 대체 줄이 없음
         assert jsl.review_slack_reasons(v, "Bug", [], [], [], [t1], [], []) == []
     # 검수 결과를 바꾼 이유와 같은 문구는 한 번만
-    got = jsl.review_slack_reasons("fix", "Bug", [], [], [], [t1], ["예상 산출물 작성 보완 필요"], [])
-    assert got == ["예상 산출물 작성 보완 필요"]
+    got = jsl.review_slack_reasons("fix", "Bug", [], [], [], [t1], ["보완 필요: 예상 산출물을 작성했는가"], [])
+    assert got == ["보완 필요: 예상 산출물을 작성했는가"]
 
 
 def test_hold_reason_for_r4_is_a_sentence(jp, jsl):
@@ -1544,7 +1591,11 @@ def test_hold_reason_for_r4_is_a_sentence(jp, jsl):
     assert r4["result"] == "fail" and r4["detail"] == want
     t1 = {"id": "T1", "result": "fail", "detail": "예상 산출물 구역에 항목 없음"}
     got = jsl.review_slack_reasons("fix", "Task", EXPECTED, ITEMS[:1], [], [t1, r4], [], [])
-    assert got == ["예상 산출물 2개 중 1개 달성", "예상 산출물 작성 보완 필요", "stop 사유 comment 보완 필요"]
+    assert got == [
+        "예상 산출물 2개 중 1개 달성",
+        "보완 필요: 예상 산출물을 작성했는가",
+        "보완 필요: stop 사유를 comment로 남겼는가",
+    ]
 
 
 def test_slack_text_shape(jsl):
@@ -1573,15 +1624,15 @@ def test_slack_review_has_no_removed_parts(render, ja, tmp_path, slack, verdict,
 def test_slack_review_hold_without_agent_points_names_failed_check(render, ja, tmp_path, slack):
     checks = {"T1": {"result": "fail", "detail": "예상 산출물 구역에 항목 없음"}}
     run_review(render, ja, tmp_path, "fix", ITEMS, checks=checks)
-    assert slack[0].splitlines()[1:3] == ["• 예상 산출물 2개 중 1개 달성", "• 예상 산출물 작성 보완 필요"]
+    assert slack[0].splitlines()[1:3] == ["• 예상 산출물 2개 중 1개 달성", "• 보완 필요: 예상 산출물을 작성했는가"]
 
 
 def test_slack_review_after_script_check_hold_names_checks(render, ja, tmp_path, slack):
     checks = {"T1": {"result": "fail", "detail": "a"}, "T2": {"result": "fail", "detail": "b"}}
     run_review(render, ja, tmp_path, "pass", [ITEMS[0], {**ITEMS[1], "done": True}], checks=checks)
     assert slack[0].splitlines()[1:4] == [
-        "• 예상 산출물 작성 보완 필요",
-        "• 진행 배경 작성 보완 필요",
+        "• 보완 필요: 예상 산출물을 작성했는가",
+        "• 보완 필요: 진행 배경을 작성했는가",
         "• 예상 산출물 2개 중 2개 달성",
     ]
 
@@ -1607,7 +1658,8 @@ BUG_AGENT_CHECKS = [
     {"id": "B7", "result": "pass", "detail": "해결 확인 기록 있음"},
     {"id": "R2", "result": "pass", "detail": "링크 있음"},
 ]
-BUG_FEEDBACK = [{"id": "B5", "points": ["재현 절차 없음"], "request": "문제(As-Is)에 재현 절차 작성 필요"}]
+BUG_AGENT_CHECKS = with_criteria(BUG_AGENT_CHECKS)
+BUG_FEEDBACK = [{"id": "B5", "request": "문제(As-Is)에 재현 절차 작성 필요"}]
 ISSUE_PRE = {
     "I1": {"result": "pass", "detail": "유형 선택됨"},
     "I2": {"result": "pass", "detail": "이슈 내용 2줄"},
@@ -1619,6 +1671,7 @@ ISSUE_AGENT_CHECKS = [
     {"id": "I5", "result": "pass", "detail": "결정 이유 있음"},
     {"id": "R2", "result": "pass", "detail": "링크 있음"},
 ]
+ISSUE_AGENT_CHECKS = with_criteria(ISSUE_AGENT_CHECKS)
 
 
 def run_type_review(render, ja, work, itype, pre_checks, checks, feedback, gate=False, j=None):
@@ -1636,16 +1689,16 @@ def run_type_review(render, ja, work, itype, pre_checks, checks, feedback, gate=
 
 def test_check_table_puts_bug_and_issue_doc_review_after_template_checks(jcm):
     ids = ["I5", "B7", "I3", "B5", "B4", "I4", "B6"]
-    table = jcm.check_table([{"id": cid, "result": "pass", "detail": cid} for cid in ids])
+    table = jcm.check_table(with_criteria([{"id": cid, "result": "pass", "detail": cid} for cid in ids]))
     labels = [row.split(" | ")[0].removeprefix("| ") for row in table.splitlines()[1:]]
     assert labels == [
-        "To-Be 동작 확인 comment (B4)",
-        "문제(As-Is) 재현 정보 (B5)",
-        "원인 분석 기록 (B6)",
-        "해결 확인 기록 (B7)",
-        "대응 결과의 근거 (I3)",
-        "이슈 내용 충실도 (I4)",
-        "논의와 결정 기록 (I5)",
+        "To-Be 동작을 확인한 comment가 있는가 (B4)",
+        "다른 사람이 재현할 수 있게 문제를 작성했는가 (B5)",
+        "원인을 찾은 과정을 기록했는가 (B6)",
+        "해결을 확인한 방법을 기록했는가 (B7)",
+        "대응 결과에 근거가 있는가 (I3)",
+        "이슈를 제기한 이유와 결정할 것을 작성했는가 (I4)",
+        "검토한 대안과 결정 이유를 기록했는가 (I5)",
     ]
 
 
@@ -1655,23 +1708,25 @@ def test_bug_observe_doc_review_goes_to_lead_comment_only(render, ja, tmp_path):
     review, doc = j.comments[0][1], j.comments[1][1]
     assert "검수 결과: *통과*" in review  # 관찰 모드는 문서화 리뷰로 검수 결과를 바꾸지 않음
     assert "문서화 리뷰 결과(관찰 모드): *보완 필요*" in doc
-    assert "| 문제(As-Is) 재현 정보 (B5) | ❌ 보완 필요 | 재현 절차 없음 |" in doc
-    assert "| 원인 분석 기록 (B6) | ✅ 만족 | 원인 분석 기록 있음 |" in doc
-    assert "| 해결 확인 기록 (B7) | ✅ 만족 | 해결 확인 기록 있음 |" in doc
+    assert (
+        "| 다른 사람이 재현할 수 있게 문제를 작성했는가 (B5) | ❌ 보완 필요 | ❌ 재현 절차: 재현 절차 fail \\\\ " in doc
+    )
+    assert "| 원인을 찾은 과정을 기록했는가 (B6) | ✅ 만족 | ✅ 원인을 찾은 과정(로그, 재현 결과): " in doc
+    assert "| 해결을 확인한 방법을 기록했는가 (B7) | ✅ 만족 | ✅ 반영 버전과 환경: " in doc
     assert "# 문제(As-Is)에 재현 절차 작성 필요" in doc
     assert all(f"({cid})" not in review for cid in ("B5", "B6", "B7"))
-    assert "| To-Be 동작 확인 comment (B4) | ✅ 만족 |" in review
+    assert "| To-Be 동작을 확인한 comment가 있는가 (B4) | ✅ 만족 |" in review
 
 
 @pytest.mark.parametrize(("failed", "want"), [("I4", "보류"), ("I5", "보류"), (None, "통과")])
 def test_issue_gate_doc_review_fail_turns_pass_into_hold(render, ja, jv, tmp_path, failed, want):
-    checks = [{**c, "result": "fail"} if c["id"] == failed else c for c in ISSUE_AGENT_CHECKS]
+    checks = with_criteria([{**c, "result": "fail"} if c["id"] == failed else c for c in ISSUE_AGENT_CHECKS])
     j = run_type_review(render, ja, tmp_path, "Issue", ISSUE_PRE, checks, [], gate=True)
     assert len(j.comments) == 1  # 게이트 모드는 팀장용 문서화 리뷰 comment를 따로 남기지 않음
     body = j.comments[0][1]
     assert f"검수 결과: *{want}*" in body
     if failed:
-        note = f"* 문서화 리뷰에 보완 필요 항목이 있어 통과에서 보류로 바꿈: {jv.check_label(failed)}\n"
+        note = f"* 문서화 리뷰에 보완 필요 항목이 있어 통과에서 보류로 바꿈: {jv.check_ref(failed)}\n"
         assert note in body
         assert f"| {jv.check_label(failed)} | ❌ 보완 필요 |" in body
 
@@ -2470,7 +2525,7 @@ def test_task_pass_with_failed_t1_or_t2_turns_into_hold(render, ja, jv, tmp_path
     ja.apply_issue(j, ctx / "INNO-17", out, "review", False, "acc-lead", ja.Summary(str(tmp_path / "summary.md")))
     body = j.comments[0][1]
     assert "검수 결과: *보류*" in body
-    assert f"* 스크립트 검사에 보완 필요 항목이 있어 통과에서 보류로 바꿈: {jv.check_label(cid)}\n" in body
+    assert f"* 스크립트 검사에 보완 필요 항목이 있어 통과에서 보류로 바꿈: {jv.check_ref(cid)}\n" in body
     assert slack[0].startswith("<@U-LEAD> [보류] ")
 
 
@@ -2490,7 +2545,7 @@ def test_bug_pass_with_failed_b1_or_b2_turns_into_hold(render, ja, jp, jv, tmp_p
     j = run_type_review(render, ja, tmp_path, "Bug", pre, BUG_AGENT_CHECKS, BUG_FEEDBACK)
     body = j.comments[0][1]
     assert "검수 결과: *보류*" in body
-    assert f"* 스크립트 검사에 보완 필요 항목이 있어 통과에서 보류로 바꿈: {jv.check_label(cid)}\n" in body
+    assert f"* 스크립트 검사에 보완 필요 항목이 있어 통과에서 보류로 바꿈: {jv.check_ref(cid)}\n" in body
     assert detail in body
 
 

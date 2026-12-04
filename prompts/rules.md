@@ -26,10 +26,12 @@
     - 판정 객체(`tasks[].verdict`)의 items(예상 산출물별 결과 목록)의 result, why, reason
     - 판정 객체의 extra(초과 달성 목록)의 result, why
   - 검수 comment
-    - 결과 요약(`tasks[].comment`), 요청(requests), 검사 표(checks의 detail) 순서로 나온다(`scripts/src/jira/comment.py`의 `review_comment`).
+    - 결과 요약(`tasks[].comment`), 요청(requests), 검사 표(checks의 criteria와 detail) 순서로 나온다(`scripts/src/jira/comment.py`의 `review_comment`).
   - 문서화 리뷰 comment
-    - feedback(문서화 리뷰 항목별 피드백)의 points(잘한 점과 부족한 점)와 request(요청 문장)가 들어간다.
-    - feedback은 실행 설정(`JIRA_DOC_GATE`)에 따라 검수 comment의 요청과 검사 표에 들어가기도 한다(`scripts/src/jira/issue.py`의 `apply_issue`, `scripts/src/jira/comment.py`의 `doc_review_comment`).
+    - 문서화 리뷰 결과표의 내용 칸에 criteria(고정된 하위 기준(template)별 판정)의 note(판정의 근거)가 들어간다.
+    - criteria는 문서화 리뷰 항목(T4–T7, T9, B5–B7, I4, I5)의 것이다.
+    - feedback(문서화 리뷰 항목별 피드백)의 request(요청 문장)도 들어간다.
+    - 게이트 모드(`JIRA_DOC_GATE=true`)에서는 같은 criteria와 request가 문서화 리뷰 comment 대신 검수 comment의 요청과 검사 표에 들어간다(`scripts/src/jira/issue.py`의 `apply_issue`, `scripts/src/jira/comment.py`의 `doc_review_comment`).
 
 ---
 
@@ -50,13 +52,17 @@
 | attachments.json | 1단계 | ticket과 sub-task의 첨부별 기록. 이름, 형식(kind), 크기, 작성자, 생성 시각, 처리 결과(status), 저장 경로(path) 또는 프레임(영상을 균등 간격으로 나눈 시점의 정지 이미지) 목록(frames), 받지 않은 이유(reason), 첨부가 달린 ticket 키(source), 짝지은 comment id(commentIds)와 짝지은 방식(matchedBy) |
 | attachments/ | 1단계 | 받은 첨부 파일(텍스트, 이미지, PDF)과 프레임 |
 | meta.json | 1단계 | 수집 시각(collectedAt, ISO 8601) |
-| precheck.json | 2단계 | 스크립트가 계산한 검사 결과(checks), stop 이력(stops), 문서화 리뷰용 수치(docFacts). Task는 예상 산출물 목록(expected: id와 text)도 있다 |
+| precheck.json | 2단계 | precheck.py가 계산한 검사 결과(checks), stop 이력(stops), 문서화 리뷰용 수치(docFacts). Task는 예상 산출물 목록(expected: id와 text)도 있다 |
 
-- comments.json에서 작성 주체(kind)가 "agent"인 comment는 CI agent 또는 Jira Automation(Jira의 자동화 규칙)이 작성한 것이므로 근거로 사용하지 않는다.
+- comments.json에서 작성 주체(kind)가 "agent"인 comment는 근거로 사용하지 않는다.
+  - CI agent 또는 Jira Automation(Jira의 자동화 규칙)이 작성한 comment이기 때문이다(`scripts/src/jira/collect.py`의 `is_agent_comment`).
 - 본문이 "정정:"으로 시작하는 사람의 comment는 이전 agent 구역을 고치라는 요청이므로, 같은 사실에 대해 원래 근거보다 우선한다.
 - subtasks/*.json의 prs는 부모 ticket의 prs.json과 겹치지 않을 수 있으므로 둘 다 확인한다.
 - precheck.json의 값은 다시 계산하지 말고 그대로 인용한다.
-  - docFacts에는 배경 구역(Task 진행 배경, Bug 문제(As-Is), Issue 이슈 내용)의 줄 수, 작업 기간과 기간 중 comment 수, sub-task별 description 줄 수와 comment 수가 있다.
+  - docFacts에는 아래 수치가 있다(`scripts/src/jira/precheck/history.py`의 `doc_facts`).
+    - 배경 구역(Task 진행 배경, Bug 문제(As-Is), Issue 이슈 내용)의 줄 수
+    - 작업 기간과 기간 중 comment 수
+    - sub-task별 description 줄 수와 comment 수
 - attachments.json은 1단계가 첨부마다 처리 결과를 적은 파일이다.
   - source: 첨부가 달린 ticket 키다.
     - sub-task 첨부면 그 sub-task 키다.
@@ -132,6 +138,8 @@
   - 결과 산출물 구역은 apply.py가 items와 extra로 만들므로(`scripts/src/jira/comment.py`의 `deliverables_wiki`) 구역 본문은 따로 내지 않는다.
   - `slack`: 검수 모드에서만 채우는 Slack 검수 결과 메시지의 요점이다(`prompts/review.md`의 "Slack 요점(verdict.slack) 작성" 절).
   - `attachments`: 검수 모드에서만 채우는 R5의 첨부별 결과다(`prompts/review.md`의 "공통 검사 항목" 절).
+  - `checks`: 검수 모드에서만 T4–T7, T9, B3–B7, I3–I5, R2, R3에 하위 기준 판정(`criteria`)을 함께 낸다(`prompts/review.md`의 "하위 기준 판정(criteria) 작성" 절).
+    - 정리 모드의 checks는 precheck.json의 checks를 그대로 옮긴다(`prompts/digest.md`의 "정리 모드 규칙" 절).
 - tasks[].tldr: TL;DR 본문(h2. Summary 포함)
 - tasks[].comment: 검수 모드에서만 작성한다(`prompts/review.md`의 "결과 요약(comment) 작성" 절).
 - failed[]: 처리하지 못한 ticket이 있으면 issueKey와 이유(reason)를 적는다. 없으면 빈 목록으로 둔다.
@@ -184,9 +192,12 @@ CI agent는 이 규칙을 결과로 산출하는 문서에도 적용한다.
 ### 풀어 적기
 
 - 설명 없이는 뜻을 알 수 없는 말은 결과로 산출하는 문서마다 처음 나올 때 괄호 안에 풀어 적는다. 사람 구역에 같은 말이 있어도 생략하지 않는다.
-  - 대상: 사내 약어, 모델명, 지표 이름(예: p50, PCK@0.2), 검사 ID(예: T5), Jira 상태와 전환 이름(예: request, ready-to-done), "agent 구역" 같은 내부 용어
+  - 대상
+    - 사내 약어, 모델명, 지표 이름(예: p50, PCK@0.2), 검사 ID(예: T5)
+    - Jira 상태와 전환 이름(예: request, ready-to-done), "agent 구역" 같은 내부 용어
   - 검수 comment에서는 먼저 나오는 곳(결과 요약, 요청, 검사 표 순서)에서 풀어 적는다.
-  - feedback의 points와 request는 검수 comment에 들어가기도 하므로, 다른 문장에서 풀어 적었더라도 points와 request 각각에서 처음 나올 때 다시 풀어 적는다.
+  - 게이트 모드(`JIRA_DOC_GATE=true`)에서는 feedback의 request와 criteria의 note가 검수 comment에 들어간다.
+    - 다른 문장에서 풀어 적었더라도 request와 note 각각에서 처음 나올 때 다시 풀어 적는다.
   - 예: "기준 모델 v1.3의 엣지 장비 추론 지연 p50(측정 1,000회 중 50번째 백분위수, 중앙값) 121ms",
     "프루닝 30% 모델의 검증 데이터(val set) PCK@0.2(관절 위치 오차가 몸통 크기의 0.2배 이내인 비율) 0.824"
   - `verdict.slack`에는 이 풀어 적기 규칙을 적용하지 않는다.

@@ -94,7 +94,7 @@ def cell_text(text: str) -> str:
     링크 [제목|URL] 안의 "|"는 링크를 이루므로 그대로 둔다.
 
     Args:
-        text: 검사 결과의 detail 또는 문서화 리뷰 points의 한 줄(wiki markup).
+        text: 검사 결과의 detail 또는 하위 기준 판정 한 줄(wiki markup).
 
     Returns:
         링크 밖의 "|"를 "/"로 바꾼 문장.

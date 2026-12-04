@@ -7,7 +7,7 @@ SLACK_MAX_POINTS = 4  # 검수 결과 메시지의 요점 최대 줄 수
 SLACK_AGENT_POINTS = 3  # 요점 중 CI agent가 verdict.slack으로 적는 줄의 최대 개수
 # 검수 결과 메시지 요점의 문구. 스크립트가 검수 결과를 바꾼 이유는 짧은 꼴로 적는다
 SLACK_A2_CHANGED = "request 전환 뒤 완료 기준 바뀜"
-SLACK_CHECK_FIX = "{name} 보완 필요"  # name: 검사 이름(CHECK_NAMES)
+SLACK_CHECK_FIX = "보완 필요: {name}"  # name: 검사 이름(CHECK_NAMES)
 SLACK_MISSED_REASONED = "미달성 {n}건, 담당자 사유 있음"
 SLACK_MISSED_HOLD = "예상 산출물 미달성 {n}건"
 SLACK_T3_CHANGED = "예상 산출물 번호가 CI agent 출력과 다름"

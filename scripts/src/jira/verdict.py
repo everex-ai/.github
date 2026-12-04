@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 from src.constant.check import (
+    CHECK_CRITERIA,
     CHECK_NAMES,
+    CRITERIA_MARK,
     FEEDBACK_DOC_CHECKS,
     NO_VERDICT_KO,
     NOT_A_REASON,
@@ -19,10 +21,90 @@ def check_label(cid: str) -> str:
     return f"{CHECK_NAMES.get(cid, cid)} ({cid})"
 
 
+def check_ref(cid: str) -> str:
+    """검사 ID를 문장 안에 넣는 꼴 "검사 ID(검사 이름)"로 적는다. 질문형 검사 이름이 문장 중간에서 별도 물음처럼 읽히지 않게 하기 위함."""
+    return f"{cid}({CHECK_NAMES.get(cid, cid)})"
+
+
+def criteria_result(criteria: list[dict]) -> str:
+    """하위 기준 판정(met)에서 검사 결과를 계산한다.
+
+    Args:
+        criteria: 검사 하나의 criteria(항목마다 key, met, note). 비어 있지 않아야 한다.
+
+    Returns:
+        fail이 하나라도 있으면 "fail", 모두 "n/a"이면 "n/a", 그 밖에는 "pass".
+    """
+    mets = [c.get("met") for c in criteria]
+    if "fail" in mets:
+        return "fail"
+    if all(m == "n/a" for m in mets):
+        return "n/a"
+    return "pass"
+
+
+def apply_criteria_results(checks: list[dict]) -> None:
+    """CI agent가 판단하는 검사의 result를 하위 기준 판정(criteria_result)으로 덮어쓴다.
+
+    criteria가 비어 있지 않은 검사만 바꾼다. 비었거나 없으면 CI agent의 result와 detail을 그대로 둔다.
+
+    Args:
+        checks: verdict.json의 checks. 항목을 직접 바꾼다.
+    """
+    for c in checks:
+        if c.get("id") in CHECK_CRITERIA and c.get("criteria"):
+            c["result"] = criteria_result(c["criteria"])
+
+
+def _criteria_problem(c: dict) -> str | None:
+    """CI agent가 판단하는 검사 하나의 criteria 형식 오류. 없으면 None."""
+    cid = c["id"]
+    if cid not in CHECK_CRITERIA:
+        return None
+    criteria = c.get("criteria")
+    if not criteria:
+        if criteria is not None and not isinstance(criteria, list):
+            return f"checks(검사 결과 목록)의 {cid} criteria(하위 기준 판정 목록) 형식 오류"
+        if c["result"] != "n/a":
+            return (
+                f"checks(검사 결과 목록)의 {cid}({CHECK_NAMES[cid]})에 criteria(하위 기준 판정 목록)가 없음. "
+                "criteria가 비면 result(검사 결과)는 n/a만 가능"
+            )
+        return None
+    if not isinstance(criteria, list) or not all(
+        isinstance(a, dict) and isinstance(a.get("key"), str) and isinstance(a.get("note"), str) for a in criteria
+    ):
+        return f"checks(검사 결과 목록)의 {cid} criteria(하위 기준 판정 목록) 형식 오류 (항목마다 key, met, note 필요)"
+    if any(a.get("met") not in CRITERIA_MARK for a in criteria):
+        return f"checks(검사 결과 목록)의 {cid} criteria의 met(하위 기준 판정) 값 오류 (pass, fail, n/a 중 하나)"
+    keys = [a["key"] for a in criteria]
+    want = [k for k, _ in CHECK_CRITERIA[cid]]
+    if len(set(keys)) != len(keys):
+        dup = sorted({k for k in keys if keys.count(k) > 1})
+        return (
+            f"checks(검사 결과 목록)의 {cid} criteria(하위 기준 판정 목록)에 중복 key(하위 기준 키): {', '.join(dup)}"
+        )
+    if set(keys) != set(want):
+        missing = [k for k in want if k not in keys]
+        unknown = [k for k in keys if k not in want]
+        detail = "; ".join(
+            part
+            for part in (
+                f"빠진 key(하위 기준 키): {', '.join(missing)}" if missing else "",
+                f"정의에 없는 key: {', '.join(unknown)}" if unknown else "",
+            )
+            if part
+        )
+        return f"checks(검사 결과 목록)의 {cid} criteria(하위 기준 판정 목록)가 정의와 다름. {detail}"
+    return None
+
+
 def validate_verdict(v: object, mode: str, key: str) -> str | None:
     """schemas/verdict.json의 핵심 제약만 검사한다.
 
     feedback의 id는 CI agent가 적는 문서화 리뷰 항목(FEEDBACK_DOC_CHECKS: T4–T7, T9, B5–B7, I4–I5) 중 하나여야 한다.
+    CI agent가 판단하는 검사(CHECK_CRITERIA에 있는 검사 ID)는 criteria의 key가 정의와 순서와 관계없이 정확히 같고
+    met가 pass, fail, n/a 중 하나여야 한다. criteria가 비었거나 없으면 result가 n/a일 때만 허용한다.
 
     Args:
         v: verdict.json을 JSON으로 읽은 값.
@@ -56,6 +138,9 @@ def validate_verdict(v: object, mode: str, key: str) -> str | None:
         for c in v["checks"]
     ):
         return "checks(검사 결과 목록) 형식 오류"
+    for c in v["checks"]:
+        if problem := _criteria_problem(c):
+            return problem
     if not isinstance(v["items"], list) or not all(
         isinstance(a, dict) and "id" in a and isinstance(a.get("done"), bool) and isinstance(a.get("result"), str)
         for a in v["items"]
@@ -69,11 +154,11 @@ def validate_verdict(v: object, mode: str, key: str) -> str | None:
         return "requests(담당자 요청 목록) 형식 오류"
     fb = v.get("feedback", [])
     if not isinstance(fb, list) or not all(
-        isinstance(f, dict) and f.get("id") in FEEDBACK_DOC_CHECKS and isinstance(f.get("points"), list) for f in fb
+        isinstance(f, dict) and f.get("id") in FEEDBACK_DOC_CHECKS and isinstance(f.get("request", ""), str) for f in fb
     ):
         return (
             f"feedback(문서화 리뷰 항목별 피드백) 형식 오류 (항목마다 id(검사 ID)는 {', '.join(check_label(c) for c in FEEDBACK_DOC_CHECKS)} "
-            "중 하나, points(피드백 문장 목록) 필요)"
+            "중 하나, request(담당자에게 보낼 요청 문장)는 문자열)"
         )
     return None
 
@@ -134,8 +219,23 @@ def owner_reason(item: dict) -> str:
     return "" if why == NOT_A_REASON else why
 
 
+def r2_link_failed(check: dict) -> bool:
+    """R2 검사에서 link 하위 기준(결과마다 확인 링크)이 fail인지 확인한다.
+
+    Args:
+        check: R2 검사 결과(criteria가 있으면 key가 link인 항목을 본다).
+
+    Returns:
+        link 하위 기준이 fail이면 True. criteria가 없거나 link가 fail이 아니면 False.
+    """
+    return any(a.get("key") == "link" and a.get("met") == "fail" for a in check.get("criteria") or [])
+
+
 def owner_fails(checks: list[dict]) -> list[dict]:
     """실패한 검사 중 담당자가 고칠 수 있는 검사(OWNER_FIXABLE_CHECKS).
+
+    R2는 criteria가 있으면 link 하위 기준이 fail일 때만 센다(나머지 하위 기준 fail은 검수 comment 권고). criteria가 없으면
+    result를 따른다.
 
     Args:
         checks: 검사 결과 목록.
@@ -143,7 +243,13 @@ def owner_fails(checks: list[dict]) -> list[dict]:
     Returns:
         실패한 담당자 검사 목록. checks의 순서를 따른다.
     """
-    return [c for c in checks if c["result"] == "fail" and c["id"] in OWNER_FIXABLE_CHECKS]
+    return [
+        c
+        for c in checks
+        if c["result"] == "fail"
+        and c["id"] in OWNER_FIXABLE_CHECKS
+        and (c["id"] != "R2" or not c.get("criteria") or r2_link_failed(c))
+    ]
 
 
 def last_check(checks: list[dict], cid: str) -> dict:

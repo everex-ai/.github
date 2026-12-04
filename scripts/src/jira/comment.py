@@ -10,7 +10,10 @@ from src.constant.check import (
     ATTACHMENT_LINE,
     ATTACHMENT_MEDIA_ID_RE,
     ATTACHMENT_NOTE,
+    CHECK_CRITERIA,
     CHECK_ORDER,
+    CRITERIA_LINE,
+    CRITERIA_MARK,
     NO_REASON,
     RESULT_KO,
     VERDICT_KO,
@@ -56,16 +59,40 @@ def attachment_lines(attachments: list[dict] | None) -> list[str]:
     return lines
 
 
-def check_table(checks: list[dict], feedback: list[dict] | None = None, attachments: list[dict] | None = None) -> str:
+def criteria_lines(cid: str, criteria: list[dict]) -> list[str]:
+    """검사 하나의 하위 기준 판정(criteria)을 검사 표 내용 칸의 줄 목록으로 만든다.
+
+    줄 꼴은 "{표시} {하위 기준 이름}: {note}"다(CRITERIA_LINE, CRITERIA_MARK). 줄 순서와 이름은 입력 순서와 관계없이
+    CHECK_CRITERIA[cid]의 정의를 따르고, note는 CI agent 출력에서 가져온다. 정의에 있는데 criteria에 없는 하위 기준은 건너뛴다.
+
+    Args:
+        cid: 검사 ID. CHECK_CRITERIA에 있어야 한다.
+        criteria: verdict.json checks 항목의 criteria(항목마다 key, met, note).
+
+    Returns:
+        하위 기준마다 한 줄. 정의에 없는 검사 ID이면 빈 목록.
+    """
+    by_key = {a.get("key"): a for a in criteria if isinstance(a, dict)}
+    lines = []
+    for key, name in CHECK_CRITERIA.get(cid, ()):
+        a = by_key.get(key)
+        if a is None:
+            continue
+        mark = CRITERIA_MARK.get(a.get("met"), "")
+        lines.append(CRITERIA_LINE.format(mark=mark, name=name, note=str(a.get("note") or "").strip()))
+    return lines
+
+
+def check_table(checks: list[dict], attachments: list[dict] | None = None) -> str:
     """verdict.checks를 고정 순서로 정렬해 wiki 표로 만든다.
 
-    같은 ID가 여러 번 있으면 마지막 것을 쓴다. 문서화 리뷰 항목은 feedback의 points가 있으면 그것을 내용 칸에
-    쓴다(없으면 detail). R5는 attachments가 있으면 첨부마다 한 줄(attachment_lines)을 내용 칸에 쓴다(없으면 detail).
+    같은 ID가 여러 번 있으면 마지막 것을 쓴다. 내용 칸은 criteria가 있으면 하위 기준마다 한 줄(criteria_lines)이고,
+    R5는 attachments가 있으면 첨부마다 한 줄(attachment_lines)이다. 그 밖에는 detail이다.
+    결과 칸은 checks의 result를 그대로 쓴다(CI agent가 판단하는 검사는 apply_issue가 criteria로 계산해 덮어쓴 값).
     내용 칸의 문장은 cell_text로 바꿔 링크 밖의 "|"만 "/"로 바꾼다.
 
     Args:
         checks: 검사 결과 목록.
-        feedback: verdict.json의 feedback(문서화 리뷰 항목별 피드백). 없으면 detail만 쓴다.
         attachments: verdict.json의 attachments(R5 첨부별 결과). 없으면 R5도 detail을 쓴다.
 
     Returns:
@@ -74,13 +101,13 @@ def check_table(checks: list[dict], feedback: list[dict] | None = None, attachme
     by_id: dict[str, dict] = {}
     for c in checks:
         by_id[c["id"]] = c
-    points_by_id = {f["id"]: f.get("points") or [] for f in feedback or []}
-    if lines := attachment_lines(attachments):
-        points_by_id["R5"] = lines
     rows = ["|| 검사 || 결과 || 내용 ||"]
     for cid in sorted(by_id, key=lambda x: (CHECK_ORDER.get(x, 99), x)):
         c = by_id[cid]
-        texts = points_by_id.get(cid) or [c.get("detail") or ""]
+        lines = criteria_lines(cid, c.get("criteria") or [])
+        if cid == "R5":
+            lines = attachment_lines(attachments)
+        texts = lines or [c.get("detail") or ""]
         cell = CELL_BREAK.join(cell_text(t).replace("\n", " ").strip() for t in texts if t.strip())
         rows.append(f"| {check_label(cid)} | {result_label(c['result'])} | {cell} |")
     return "\n".join(rows)
@@ -144,7 +171,7 @@ def doc_review_comment(doc_checks: list[dict], feedback: list[dict], lead: str) 
     Returns:
         comment 본문(wiki markup).
     """
-    parts = [f"문서화 리뷰 결과(관찰 모드): *{doc_review_result(doc_checks)}*", "", check_table(doc_checks, feedback)]
+    parts = [f"문서화 리뷰 결과(관찰 모드): *{doc_review_result(doc_checks)}*", "", check_table(doc_checks)]
     reqs = doc_requests(doc_checks, feedback)
     if reqs:
         parts += ["", "*담당자에게 보낼 요청 후보*"] + [f"# {r}" for r in reqs]
@@ -153,18 +180,18 @@ def doc_review_comment(doc_checks: list[dict], feedback: list[dict], lead: str) 
     return "\n".join(parts)
 
 
-def doc_review_md(key: str, doc_checks: list[dict], feedback: list[dict]) -> list[str]:
+def doc_review_md(key: str, doc_checks: list[dict]) -> list[str]:
     """Actions Summary용 문서화 리뷰 (markdown).
+
+    내용 칸은 criteria가 있으면 하위 기준마다 한 줄(criteria_lines), 없으면 detail이다.
 
     Args:
         key: task 키.
         doc_checks: 문서화 리뷰 항목(Task T4–T9, Bug B5–B7, Issue I4–I5)의 검사 결과 목록.
-        feedback: verdict.json의 feedback(문서화 리뷰 항목별 피드백).
 
     Returns:
         markdown 줄 목록.
     """
-    by_id = {f["id"]: f for f in feedback}
     lines = [
         f"### 문서화 리뷰 {key}(관찰 모드): {doc_review_result(doc_checks)}",
         "",
@@ -172,7 +199,7 @@ def doc_review_md(key: str, doc_checks: list[dict], feedback: list[dict]) -> lis
         "|---|---|---|",
     ]
     for c in sorted(doc_checks, key=lambda x: CHECK_ORDER.get(x["id"], 99)):
-        pts = by_id.get(c["id"], {}).get("points") or [c.get("detail") or ""]
+        pts = criteria_lines(c["id"], c.get("criteria") or []) or [c.get("detail") or ""]
         txt = "<br>".join(pt.replace("|", "/") for pt in pts if pt)
         lines.append(f"| {check_label(c['id'])} | {result_label(c['result'])} | {txt} |")
     return lines + [""]
@@ -187,7 +214,6 @@ def review_comment(
     summary: str,
     requests: list[str],
     notes: list[str],
-    feedback: list[dict] | None = None,
     attachments: list[dict] | None = None,
 ) -> str:
     """검수 comment. 판정과 판정을 바꾼 이유, 달성 요약, 결과 요약, 요청을 먼저 적고 검사 표를 마지막에 적는다.
@@ -201,7 +227,6 @@ def review_comment(
         summary: 결과 요약(comment.wiki).
         requests: 요청 목록.
         notes: 검수 결과 줄 아래에 적는 문장 목록.
-        feedback: 문서화 리뷰 항목별 피드백. 게이트 모드에서만 준다.
         attachments: verdict.json의 attachments(R5 첨부별 결과). 검사 표의 R5 칸에 쓴다.
 
     Returns:
@@ -214,7 +239,7 @@ def review_comment(
         parts += ["", "*결과 요약*", summary]
     if requests:
         parts += ["", "*요청*"] + [f"# {r}" for r in requests]
-    parts += ["", "*검사 항목*", check_table(checks, feedback, attachments)]
+    parts += ["", "*검사 항목*", check_table(checks, attachments)]
     return "\n".join(parts)
 
 
