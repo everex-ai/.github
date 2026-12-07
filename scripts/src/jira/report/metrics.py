@@ -25,7 +25,7 @@ from src.jira.report.model import (
 from src.jira.report.parse import VERDICT_KO, is_status
 from src.jira.report.period import _in
 from src.jira.report.status import CLOSED_STATUSES, DONE_STATUS, IN_PROGRESS, STATUS_ORDER
-from src.jira.report.text import _capped_wrap, _link, _usd
+from src.jira.report.text import _capped_wrap, _link, _usd, check_name
 
 KR_TYPE = "KR"  # 분기 묶음에서 상위 ticket으로 묶는 work type
 DELIVERABLES_RE = re.compile(
@@ -185,10 +185,11 @@ def _rank(item: tuple[str, int]) -> tuple[int, str]:
 
 def followup(
     prev: dict[str, Candidate], tickets: list[Ticket], cur_sp: Span, site: str = ""
-) -> list[tuple[str, list[tuple[str, str]]]]:
+) -> list[tuple[str, list[tuple[str, str, bool]]]]:
     """지난달 후보마다 지난달 지적 항목의 이번 달 개선 여부를 정한다.
 
-    항목: 조건 B는 지난달 지적한 검사 ID마다 하나, 조건 A는 지난달 반려 ticket을 모아 하나다(항목은 조건 B, A 순).
+    항목: 조건 B는 지난달 지적한 검사마다 하나("{검사 이름}: ❌ n회"), 조건 A는 지난달 반려 ticket을 모아 하나다
+    (항목은 조건 B, A 순). 검사 이름은 check_name이고 줄이지 않는다.
     조건 A 항목의 지난달 지적은 한 줄에 다 못 적으면 뒤 ticket을 "외 n개"로 줄인다.
     조건 B 항목은 그 담당자의 이번 달 ❌ 횟수(검수 comment와 문서화 리뷰 comment, 후보 조건 B와 같은 범위)가 0이면
     ✅, 1 이상이면 ❌다. 조건 A 항목은 이번 달 그 담당자 ticket 중 반려가 CANDIDATE_MIN회 이상인 ticket이 없으면 ✅,
@@ -203,17 +204,18 @@ def followup(
         site: Jira 사이트 주소. 있으면 ticket 키에 링크를 걸고, 비면 키만 적는다. 한 줄 길이는 링크 문법을 뺀 값이다.
 
     Returns:
-        (담당자 이름, [(지난달 지적, 이번 달 결과), ...]) 목록. prev의 키 순서다.
+        (담당자 이름, [(지난달 지적, 이번 달 결과, 검사 항목 여부), ...]) 목록. prev의 키 순서다. 검사 항목(조건 B)은
+        검사 이름을 줄이지 않으므로 줄을 감싸지 않는다.
     """
-    out: list[tuple[str, list[tuple[str, str]]]] = []
+    out: list[tuple[str, list[tuple[str, str, bool]]]] = []
     for aid, cand in prev.items():
         mine = [t for t in tickets if t.assignee_id == aid]
         seen = bool(comments_in(mine, cur_sp))
         fails = fail_counts(mine, cur_sp)
-        items: list[tuple[str, str]] = []
+        items: list[tuple[str, str, bool]] = []
         for cid, n in cand.failed:
-            result = f"이번 달 {fails[cid]}회: {'❌' if fails[cid] else '✅'}" if seen else "-(이번 달 검수 없음)"
-            items.append((f"{cid} ❌ {n}회", result))
+            result = f"이번 달 {fails[cid]}회 {'❌' if fails[cid] else '✅'}" if seen else "-(이번 달 검수 없음)"
+            items.append((f"{check_name(cid)}: ❌ {n}회", result, True))
         if cand.rejected:
             now = sorted(
                 ((n, t.key) for t in mine if (n := rejections(t, cur_sp)) >= CANDIDATE_MIN),
@@ -222,11 +224,11 @@ def followup(
             if not seen:
                 result = "-(이번 달 검수 없음)"
             elif now:
-                result = f"이번 달 {_link(site, now[0][1])} 반려 {now[0][0]}회: ❌"
+                result = f"이번 달 {_link(site, now[0][1])} 반려 {now[0][0]}회 ❌"
             else:
-                result = f"이번 달 반려 {CANDIDATE_MIN}회 이상 ticket 없음: ✅"
+                result = f"이번 달 반려 {CANDIDATE_MIN}회 이상 ticket 없음 ✅"
             left = _capped_wrap([f"{_link(site, key)} 반려 {n}회" for key, n in cand.rejected], 1, unit="개")[0]
-            items.append((left, result))
+            items.append((left, result, False))
         out.append((cand.name, items))
     return out
 

@@ -255,7 +255,9 @@ def visible(line: str) -> str:
 TICKET_LIST_RE = re.compile(
     r"^[A-Z]+-\d+ .+$"
 )  # 넘어온 ticket 목록 줄 "키 담당자: 제목"(visible 기준, 담당자에 공백 가능)
-CHECK_LINE_RE = re.compile(r"^[A-Z]\d+ ❌ \d+회: .+$")  # 구두 피드백 검사 ID 줄 "ID ❌ n회: 검사 이름"(visible 기준)
+CHECK_LINE_RE = re.compile(
+    r"^.+: ❌ \d+회( → .+)?$"
+)  # 검사 이름 줄 "검사 이름: ❌ n회"와 개선 여부 "… → 결과"(visible 기준)
 
 
 def is_free_line(line: str) -> bool:
@@ -645,13 +647,14 @@ def test_followup_items(rp_period, rp_fetch, rp_metrics, ja):
     prev = rp_metrics.candidates(tickets, nov)
     assert set(prev) == {"acc-a", "acc-b", "acc-c", "acc-d", "acc-e", "acc-f"}
     result = dict(rp_metrics.followup(prev, tickets, dec))
-    assert result["담당a"] == [("T2 ❌ 2회", "이번 달 1회: ❌"), ("T4 ❌ 2회", "이번 달 0회: ✅")]
-    assert result["담당b"] == [("T2 ❌ 2회", "이번 달 0회: ✅"), ("T4 ❌ 2회", "이번 달 0회: ✅")]
-    assert result["담당c"] == [("T2 ❌ 2회", "이번 달 0회: ✅"), ("T4 ❌ 2회", "이번 달 0회: ✅")]
-    assert result["담당d"] == [("T2 ❌ 2회", "-(이번 달 검수 없음)"), ("T4 ❌ 2회", "-(이번 달 검수 없음)")]
+    t2, t4 = "진행 배경을 작성했는가: ❌ 2회", "진행 배경을 구체적으로 작성했는가: ❌ 2회"  # 검사 ID 대신 검사 이름
+    assert result["담당a"] == [(t2, "이번 달 1회 ❌", True), (t4, "이번 달 0회 ✅", True)]
+    assert result["담당b"] == [(t2, "이번 달 0회 ✅", True), (t4, "이번 달 0회 ✅", True)]
+    assert result["담당c"] == [(t2, "이번 달 0회 ✅", True), (t4, "이번 달 0회 ✅", True)]
+    assert result["담당d"] == [(t2, "-(이번 달 검수 없음)", True), (t4, "-(이번 달 검수 없음)", True)]
     # 문서화 리뷰 comment만 있어도 "검수 없음"이 아니고 그 comment의 ❌를 셈
-    assert result["담당f"] == [("T2 ❌ 2회", "이번 달 1회: ❌"), ("T4 ❌ 2회", "이번 달 0회: ✅")]
-    assert result["담당e"] == [("E-1 반려 2회", "이번 달 E-3 반려 3회: ❌")]
+    assert result["담당f"] == [(t2, "이번 달 1회 ❌", True), (t4, "이번 달 0회 ✅", True)]
+    assert result["담당e"] == [("E-1 반려 2회", "이번 달 E-3 반려 3회 ❌", False)]
     # 이번 달 반려 2회 이상 ticket이 없으면 ✅(E-3의 반려가 1회뿐인 경우)
     tickets = load(
         rp_fetch,
@@ -661,12 +664,12 @@ def test_followup_items(rp_period, rp_fetch, rp_metrics, ja):
         },
     )
     assert dict(rp_metrics.followup(rp_metrics.candidates(tickets, nov), tickets, dec))["담당e"] == [
-        ("E-1 반려 2회", "이번 달 반려 2회 이상 ticket 없음: ✅")
+        ("E-1 반려 2회", "이번 달 반려 2회 이상 ticket 없음 ✅", False)
     ]
     # 검수 comment가 없는 달에는 조건 A 항목도 ✅, ❌ 대신 "-(이번 달 검수 없음)"
     only_a = load(rp_fetch, {"E-1": specs["E-1"]})
     assert rp_metrics.followup(rp_metrics.candidates(only_a, nov), only_a, dec) == [
-        ("담당e", [("E-1 반려 2회", "-(이번 달 검수 없음)")])
+        ("담당e", [("E-1 반려 2회", "-(이번 달 검수 없음)", False)])
     ]
 
 
@@ -1432,9 +1435,9 @@ def test_monthly_message(rp_run, sample):
         f"        ◦ {link('INNO-109')} 김담당, 대기 29영업일",  # 11-20(금) 진입
         "    • 구두 피드백 대상 1명(김담당)",  # 후보가 1명이면 이름 줄 없이 바로 적음
         f"        ◦ {link('INNO-101')} 반려 2회",
-        "        ◦ T2 ❌ 2회: 진행 배경을 작성했는가",
+        "        ◦ 진행 배경을 작성했는가: ❌ 2회",
         "    • 지난달 피드백 대상(이담당) 개선 여부",
-        "        ◦ R3 ❌ 2회 → 이번 달 0회: ✅",
+        "        ◦ 개조식으로 작성했는가: ❌ 2회 → 이번 달 0회 ✅",
         "",
         "*2. 판정 일치율* (CI agent 검수 결과와 Kai 전환 비교)",
         "    • 이번 달 100.0%(3/3건), 최근 20건 83.3%(5/6건)",
@@ -1506,7 +1509,12 @@ def test_quarterly_and_yearly_messages(rp_run, sample):
         f"        ◦ {link('INNO-33')}: done 2개, 달성률 66.7%(4/6개)",
         "",
         "*3. 팀 검수 결과*",
-        "    • ❌ 상위 5개: T2 3, R3 2, R4 2, T4 2, B3 1",  # ❌ 횟수가 같으면 검사 ID 순
+        "    • ❌ 상위 5개 검사",  # ❌ 횟수가 같으면 검사 ID 순(T2, R3, R4, T4, B3)
+        "        ◦ 진행 배경을 작성했는가: ❌ 3회",
+        "        ◦ 개조식으로 작성했는가: ❌ 2회",
+        "        ◦ stop 사유를 comment로 남겼는가: ❌ 2회",
+        "        ◦ 진행 배경을 구체적으로 작성했는가: ❌ 2회",
+        "        ◦ 원인과 해결에 근거가 있는가: ❌ 1회",
         "    • 첫 검수 통과율 16.7%(1/6건)",
         f"    • 최대 검수 반복 3회({link('INNO-101')})",
         "",
@@ -1542,9 +1550,12 @@ def test_quarterly_and_yearly_messages(rp_run, sample):
         "    • 첫 검수 통과율 16.7%(1/6건)",
         "        ◦ 분기별: Q1 -, Q2 -, Q3 -, Q4 16.7%(1/6)",
         "    • ❌ 상위 3개의 분기별 만족률",
-        "        ◦ T2: Q1 -, Q2 -, Q3 -, Q4 57.1%(4/7)",
-        "        ◦ R3: Q1 -, Q2 -, Q3 -, Q4 0.0%(0/2)",
-        "        ◦ R4: Q1 -, Q2 -, Q3 -, Q4 50.0%(2/4)",
+        "        ◦ 진행 배경을 작성했는가",
+        "            ‣ Q1 -, Q2 -, Q3 -, Q4 57.1%(4/7)",
+        "        ◦ 개조식으로 작성했는가",
+        "            ‣ Q1 -, Q2 -, Q3 -, Q4 0.0%(0/2)",
+        "        ◦ stop 사유를 comment로 남겼는가",
+        "            ‣ Q1 -, Q2 -, Q3 -, Q4 50.0%(2/4)",
         "",
         "*3. 팀원별 검수 결과*",
         "```",
@@ -1647,13 +1658,13 @@ def test_todo_section_links_candidates_and_check_names(rp_fetch, rp_message, ja)
             f"        ◦ {head('INNO-30')} 김담당, 대기 5영업일",
             "    • 구두 피드백 대상 2명(박담당, 이담당)",
             "        ◦ 박담당",  # 조건 A가 없으면 이름만 적음
-            "            ‣ T2 ❌ 2회: 진행 배경을 작성했는가",
+            "            ‣ 진행 배경을 작성했는가: ❌ 2회",
             "        ◦ 이담당",
-            "            ‣ R4 ❌ 2회: stop 사유를 comment로 남겼는가",
-            "            ‣ T6 ❌ 2회: 진행 중 결과와 판단을 comment로 남겼는가",
-            "            ‣ T8 ❌ 2회: 미달성·초과 달성 항목에 사유가 있는가",
+            "            ‣ stop 사유를 comment로 남겼는가: ❌ 2회",
+            "            ‣ 진행 중 결과와 판단을 comment로 남겼는가: ❌ 2회",
+            "            ‣ 미달성·초과 달성 항목에 사유가 있는가: ❌ 2회",
             "    • 지난달 피드백 대상(김담당) 개선 여부",
-            "        ◦ T2 ❌ 2회 → -(이번 달 검수 없음)",  # 12월 검수 comment가 없음
+            "        ◦ 진행 배경을 작성했는가: ❌ 2회 → -(이번 달 검수 없음)",  # 12월 검수 comment가 없음
         ]
 
 
@@ -1913,7 +1924,9 @@ def test_progress_section_wraps_long_counts(rp_model, rp_message, monkeypatch):
     ]
 
 
-def test_todo_section_wraps_rejections_cuts_check_names_and_wraps_follow(rp_fetch, rp_message, ja, monkeypatch):
+def test_todo_section_wraps_rejections_cuts_check_names_and_wraps_follow(
+    rp_fetch, rp_message, rp_text, ja, monkeypatch
+):
     """구두 피드백 후보: 조건 A ticket이 여러 개이면 "외 n개"로 줄임, 검사 이름은 50자를 넘어도 전체를 적음.
 
     머리 줄 이름 목록이 50자를 넘으면 뒤 이름을 "외 n명"으로 줄이고 사람별 줄은 모두 적음. 지난달 개선 여부 항목이
@@ -1929,8 +1942,9 @@ def test_todo_section_wraps_rejections_cuts_check_names_and_wraps_follow(rp_fetc
         (
             "담당자00",
             [
-                ("T2 ❌ 2회", "이번 달 0회: ✅"),
-                ("INNO-120 반려 2회, INNO-121 반려 3회", "이번 달 반려 2회 이상 ticket 없음: ✅"),
+                ("진행 배경을 작성했는가: ❌ 2회", "이번 달 0회 ✅", True),
+                ("INNO-120 반려 2회, INNO-121 반려 3회", "이번 달 반려 2회 이상 ticket 없음 ✅", False),
+                ("가" * 60 + ": ❌ 2회", "이번 달 1회 ❌", True),  # 검사 이름이 길어도 감싸지 않음
             ],
         )
     ]
@@ -1940,10 +1954,12 @@ def test_todo_section_wraps_rejections_cuts_check_names_and_wraps_follow(rp_fetc
         "• 구두 피드백 대상 1명(김담당)",
         "    ◦ INNO-101 반려 2회, INNO-102 반려 2회, 외 2개",  # 반려 ticket 줄은 한 줄이고 50자를 넘으면 "외 n개"
         "• 지난달 피드백 대상(담당자00) 개선 여부",
-        "    ◦ T2 ❌ 2회 → 이번 달 0회: ✅",
+        "    ◦ 진행 배경을 작성했는가: ❌ 2회 → 이번 달 0회 ✅",
         "    ◦ INNO-120 반려 2회, INNO-121 반려 3회",  # 항목이 50자를 넘으면 감싸고 이어지는 줄은 한 단계 더 들여 씀
-        "        ‣ → 이번 달 반려 2회 이상 ticket 없음: ✅",
+        "        ‣ → 이번 달 반려 2회 이상 ticket 없음 ✅",
+        "    ◦ " + "가" * 60 + ": ❌ 2회 → 이번 달 1회 ❌",
     ]
+    assert_line_length("\n".join(todo))  # 검사 이름 줄은 50자 상한에서 뺌
     # 이름 목록이 50자를 넘으면 한 줄에 적고 뒤 이름을 "외 n명"으로 줄임. 닫는 괄호까지 50자 이내
     names = [f"담당자{i:02d}" for i in range(9)]
     people = [{"accountId": f"acc-{i}", "displayName": n, "accountType": "atlassian"} for i, n in enumerate(names)]
@@ -1963,8 +1979,8 @@ def test_todo_section_wraps_rejections_cuts_check_names_and_wraps_follow(rp_fetc
     ]
     assert_line_length("\n".join(lines))
     # 검사 이름이 50자를 넘어도 줄이거나 감싸지 않고 전체를 적음(50자 상한에서 뺀 줄)
-    monkeypatch.setitem(rp_message.CHECK_NAMES, "T2", "가" * 60)
-    monkeypatch.setitem(rp_message.CHECK_NAMES, "T4", "")
+    monkeypatch.setitem(rp_text.CHECK_NAMES, "T2", "가" * 60)
+    monkeypatch.setitem(rp_text.CHECK_NAMES, "T4", "")  # 이름이 없으면 검사 ID를 그대로 적음
     fails = {
         f"INNO-{i}": ticket(who=LEE, comments=[review(ja, "2026-12-03T10:00", "fix", checks(T2="fail", T4="fail"))])
         for i in (1, 2)
@@ -1972,8 +1988,8 @@ def test_todo_section_wraps_rejections_cuts_check_names_and_wraps_follow(rp_fetc
     r = rp_message.Report(load(rp_fetch, fails), "2026-12", LEAD_ID)
     assert r.todo_section(r.cur, [])[2][1:] == [
         "• 구두 피드백 대상 1명(이담당)",
-        "    ◦ T2 ❌ 2회: " + "가" * 60,
-        "    ◦ T4 ❌ 2회",
+        "    ◦ " + "가" * 60 + ": ❌ 2회",
+        "    ◦ T4: ❌ 2회",
         "• 지난달 피드백 대상 없음",
     ]
     empty = rp_message.Report([], "2026-12", LEAD_ID)
@@ -2171,6 +2187,24 @@ def test_all_ticket_keys_in_messages_are_links(rp_run, sample):
         assert "<" + SITE + "/browse/INNO-" in msg
 
 
+def test_no_check_ids_in_messages(rp_run, sample):
+    """월간, 분기, 연간 메시지에 검사 ID(T2, R3 같은 약어)가 없고 검사 이름이 나옴. ticket 키(INNO-숫자)는 뺀다."""
+    monthly, quarter, year = report(rp_run, sample)
+    for msg in (monthly, quarter, year):
+        text = re.sub(r"INNO-\d+", "", re.sub(r"<[^>]*>", "", msg))
+        assert re.findall(r"\b[TRBIA]\d+\b", text) == []
+    assert "진행 배경을 작성했는가: ❌ 2회" in monthly  # 구두 피드백 대상
+    assert "개조식으로 작성했는가: ❌ 2회 → 이번 달 0회 ✅" in monthly  # 지난달 피드백 대상 개선 여부
+    assert "진행 배경을 작성했는가: ❌ 3회" in quarter  # 분기 ❌ 상위
+    assert "        ◦ 진행 배경을 작성했는가\n            ‣ Q1 -, Q2 -, Q3 -, Q4 57.1%(4/7)" in year  # 연간 만족률
+
+
+def test_quarter_top_checks_empty(rp_run):
+    """검수 기록이 없으면 분기 묶음의 ❌ 상위 줄은 "❌ 상위 5개 검사: -" 한 줄."""
+    quarter = rp_run.run_report(FakeJira({"INNO-1": ticket(who=KIM)}), "2026-12", LEAD_ID, Summ())[1]
+    assert "    • ❌ 상위 5개 검사: -" in quarter.splitlines()
+
+
 def test_followup_links_ticket_keys(rp_period, rp_fetch, rp_metrics, ja):
     """지난달 반려 ticket과 "이번 달 {키} 반려 n회"의 키가 링크이고, 줄이기("외 n개")는 링크 문법을 뺀 길이로 판단함."""
     e = {**KIM, "accountId": "acc-e", "displayName": "담당e"}
@@ -2185,9 +2219,11 @@ def test_followup_links_ticket_keys(rp_period, rp_fetch, rp_metrics, ja):
     cur, prev = month(rp_period, "2026-12"), month(rp_period, "2026-11")
     cands = rp_metrics.candidates(tickets, prev)
     assert rp_metrics.followup(cands, tickets, cur, SITE) == [
-        ("담당e", [(f"{link('INNO-1')} 반려 2회", f"이번 달 {link('INNO-3')} 반려 3회: ❌")])
+        ("담당e", [(f"{link('INNO-1')} 반려 2회", f"이번 달 {link('INNO-3')} 반려 3회 ❌", False)])
     ]
-    assert rp_metrics.followup(cands, tickets, cur) == [("담당e", [("INNO-1 반려 2회", "이번 달 INNO-3 반려 3회: ❌")])]
+    assert rp_metrics.followup(cands, tickets, cur) == [
+        ("담당e", [("INNO-1 반려 2회", "이번 달 INNO-3 반려 3회 ❌", False)])
+    ]
     many = {f"INNO-{i}": ticket(who=e, changelog=nov) for i in (101, 102, 103, 104)}
     many |= {"INNO-2": specs["INNO-2"]}
     tickets = load(rp_fetch, many)

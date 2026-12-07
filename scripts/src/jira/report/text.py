@@ -9,6 +9,7 @@ from collections import Counter
 from collections.abc import Iterable
 
 from src.common.text import fmt
+from src.constant.check import CHECK_NAMES
 from src.constant.slack import SLACK_INDENT
 from src.jira.report.model import BRANCHES, Span, Ticket
 from src.jira.report.period import _in
@@ -194,6 +195,18 @@ def _capped_wrap(items: list[str], max_lines: int, prefix: str = "", sep: str = 
 def _name(name: str) -> str:
     """담당자 표시 이름. 줄이지 않고 Slack 제어 문자만 바꾼다."""
     return _esc(name)
+
+
+def check_name(cid: str) -> str:
+    """메시지에 적는 검사 이름. CHECK_NAMES에 없는 검사 ID는 ID를 그대로 적는다. Slack 제어 문자는 바꾼다.
+
+    Args:
+        cid: 검사 ID(예: "T2").
+
+    Returns:
+        검사 이름. 줄이지 않는다.
+    """
+    return _esc(CHECK_NAMES.get(cid) or cid)
 
 
 def _who(name: str) -> str:

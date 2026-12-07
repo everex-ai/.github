@@ -8,7 +8,6 @@ from __future__ import annotations
 import datetime as dt
 from collections.abc import Callable, Iterable
 
-from src.constant.check import CHECK_NAMES
 from src.constant.slack import LEAD_NAME_DEFAULT, SLACK_INDENT
 from src.constant.time import KST
 from src.jira.report import fetch
@@ -56,12 +55,14 @@ from src.jira.report.text import (
     _ratio,
     _seconds,
     _sub,
+    _sub2,
     _times,
     _usd,
     _vlen,
     _who,
     _wrap,
     _wrap_paren,
+    check_name,
     member_table,
     table_name,
     ticket_list_lines,
@@ -213,7 +214,8 @@ class Report:
         """구두 피드백 후보 한 명의 줄.
 
         조건 A가 있으면 반려 ticket 한 줄(링크 문법을 뺀 길이가 50자를 넘으면 뒤 ticket을 "외 n개"로 줄임), 조건 B는
-        검사 ID마다 "{ID} ❌ n회: {검사 이름}" 한 줄이다. 검사 이름은 전체를 적고 줄이거나 감싸지 않는다(50자 상한에서 뺌).
+        검사마다 "{검사 이름}: ❌ n회" 한 줄이다. 검사 이름은 전체를 적고 줄이거나 감싸지 않는다(50자 상한에서 뺌).
+        검사 이름이 없는 검사 ID는 ID를 적는다.
 
         Args:
             c: 후보.
@@ -229,16 +231,16 @@ class Report:
             [_sub(_name(c.name))] if named else []
         )
         for cid, n in c.failed:
-            head, name = f"{cid} ❌ {n}회", CHECK_NAMES.get(cid, "")
-            lines.append(_sub(f"{head}: {name}" if name else head, 2 if named else 1))
+            lines.append(_sub(f"{check_name(cid)}: ❌ {n}회", 2 if named else 1))
         return lines
 
-    def todo_section(self, sp: Span, follow: list[tuple[str, list[tuple[str, str]]]]) -> Section:
+    def todo_section(self, sp: Span, follow: list[tuple[str, list[tuple[str, str, bool]]]]) -> Section:
         """팀장 할 일 절(월간 묶음). ready-to-done 전환 대기 ticket, 구두 피드백 대상, 지난달 피드백 대상 개선 여부.
 
         Args:
             sp: 대상 기간.
-            follow: 지난달 후보의 (이름, [(지난달 지적, 이번 달 결과)]) 목록(metrics.followup의 결과).
+            follow: 지난달 후보의 (이름, [(지난달 지적, 이번 달 결과, 검사 항목 여부)]) 목록(metrics.followup의 결과).
+                항목은 "{지난달 지적} → {이번 달 결과}" 한 줄이고, 검사 항목이 아니면 50자를 넘을 때 감싼다.
 
         Returns:
             절.
@@ -254,8 +256,9 @@ class Report:
             lines += self.candidate_lines(c, named=len(cands) > 1)
         for name, items in sorted(follow, key=lambda x: x[0].lower()):
             lines.append(_item(f"지난달 피드백 대상({_name(name)}) 개선 여부"))
-            for left, result in items:
-                lines += _cont(_wrap("", [left, f"→ {result}"], sep=" "))
+            for left, result, check in items:
+                one = [f"{left} → {result}"]  # 검사 항목은 검사 이름을 줄이지 않으므로 감싸지 않는다
+                lines += _cont(one if check else _wrap("", [left, f"→ {result}"], sep=" "))
         if not follow:
             lines.append(_item("지난달 피드백 대상 없음"))
         return (f"{_name(self.lead_name)} 할 일", "", lines)
@@ -453,13 +456,17 @@ class Report:
         """
         sp = self.quarter
         top = sorted(fail_counts(self.tickets, sp).items(), key=_rank)[:TOP_QUARTER]
-        fails = _wrap(f"❌ 상위 {TOP_QUARTER}개: ", [f"{cid} {n}" for cid, n in top]) or [f"❌ 상위 {TOP_QUARTER}개: -"]
+        fails = (
+            [_item(f"❌ 상위 {TOP_QUARTER}개 검사"), *[_sub(f"{check_name(cid)}: ❌ {n}회") for cid, n in top]]
+            if top
+            else [_item(f"❌ 상위 {TOP_QUARTER}개 검사: -")]
+        )
         first = quarter_first(self.month)
         y, m = map(int, self.month.split("-"))
         sections = [
             self.agreement_section(sp, "이번 분기", escalate=True),
             self.kr_section(sp),
-            self.review_section(sp, stop=False, head=_item_cont(fails)),
+            self.review_section(sp, stop=False, head=fails),
             self.member_section(sp, stop=True),
             self.claude_section(sp, months_span(add_months(first, -3), add_months(first, -1)), "전 분기"),
         ]
@@ -497,7 +504,7 @@ class Report:
         satisfied = [_item(f"❌ 상위 {TOP_YEAR}개의 분기별 만족률" + ("" if top else ": -"))]
         for cid in top:
             items = per_quarter(lambda name, _, cid=cid: _cell(*sat[name].get(cid, (0, 0))))
-            satisfied += _cont(_wrap(f"{cid}: ", items))
+            satisfied += [_sub(check_name(cid)), *[_sub2(x) for x in _wrap("", items)]]
         review = self.review_section(
             sp, repeat=False, stop=False, first_sub=_cont(_wrap("분기별: ", per_quarter(first_pass))), tail=satisfied
         )
