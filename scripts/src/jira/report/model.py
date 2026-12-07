@@ -156,13 +156,24 @@ class KrRow:
 
 @dataclass
 class Overview:
-    """대상 기간의 ticket 현황(ticket_overview의 결과)."""
+    """대상 기간의 ticket 현황(ticket_overview의 결과). 상태는 모두 대상 기간 끝(기간 [시작, 끝)의 끝) 기준이다."""
 
     existing: int = 0  # 기존 ticket 수
     updated: int = 0  # 기존 ticket 중 업데이트가 있는 수
-    updated_done: int = 0  # 그중 대상 기간에 done으로 전환된 수
+    updated_done: int = 0  # 그중 대상 기간에 done으로 전환된 수(전환 이력 기준)
+    existing_done: int = 0  # 기존 ticket 중 대상 기간 끝 상태가 done인 수
+    existing_closed: Counter = field(default_factory=Counter)  # 기존 ticket 중 끝 상태가 Backlog 등인 수(상태 -> 수)
+    updated_open: int = 0  # 기존 ticket 중 끝 상태가 진행 상태이고 업데이트가 있는 수
     idle: Counter = field(default_factory=Counter)  # 업데이트 없는 기존 ticket의 대상 기간 끝 상태 -> 수
-    new: Counter = field(default_factory=Counter)  # 새 ticket의 지금 상태 -> 수
+    new: Counter = field(default_factory=Counter)  # 새 ticket의 대상 기간 끝 상태 -> 수(전체)
+    new_done: int = 0  # 새 ticket 중 끝 상태가 done인 수
+    new_open: Counter = field(default_factory=Counter)  # 새 ticket 중 끝 상태가 진행 상태인 ticket의 상태 -> 수
+    new_closed: Counter = field(default_factory=Counter)  # 새 ticket 중 끝 상태가 Backlog 등인 수(상태 -> 수)
+    reopened: int = 0  # 기존 ticket이 아닌 오래된 ticket(월초에 done, Backlog 등)이 끝에 진행 상태인 수
+    done_list: list[Ticket] = field(default_factory=list)  # 기존 ticket 중 끝 상태가 done인 ticket(existing_done개)
+    updated_list: list[Ticket] = field(default_factory=list)  # 끝 상태가 진행 상태이고 업데이트가 있는 기존 ticket
+    idle_list: list[Ticket] = field(default_factory=list)  # 끝 상태가 진행 상태이고 업데이트가 없는 기존 ticket
+    closed_list: list[Ticket] = field(default_factory=list)  # 끝 상태가 Backlog 등인 기존 ticket(existing_closed의 합)
 
     @property
     def idle_total(self) -> int:
@@ -173,6 +184,21 @@ class Overview:
     def new_total(self) -> int:
         """새 ticket 수."""
         return sum(self.new.values())
+
+    @property
+    def existing_open(self) -> int:
+        """기존 ticket 중 끝 상태가 진행 상태인 수."""
+        return self.updated_open + self.idle_total
+
+    @property
+    def new_open_total(self) -> int:
+        """새 ticket 중 끝 상태가 진행 상태인 수."""
+        return sum(self.new_open.values())
+
+    @property
+    def carry(self) -> int:
+        """다음 달로 넘어갈 ticket 수. 끝 상태가 진행 상태인 ticket이다(다음 달 기존 ticket의 정의와 같다)."""
+        return self.existing_open + self.new_open_total + self.reopened
 
 
 @dataclass

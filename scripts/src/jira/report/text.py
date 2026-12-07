@@ -14,7 +14,7 @@ from src.jira.report.model import BRANCHES, Span, Ticket
 from src.jira.report.period import _in
 
 LINE_MAX = 50  # 줄 하나의 글자 수 상한(목록 기호, 들여쓰기, Slack 링크 문법 `<url|`과 `>` 제외)
-NAME_MAX = 12  # 담당자 이름 글자 수 상한(code block 표 안에서는 화면 폭 칸 수). 넘으면 자르고 "…"를 붙인다
+COL_GAP = "  "  # code block 표 칸 사이
 TOP_TICKETS = 3  # Claude 사용량 절에 적는 비용 상위 ticket 수
 LINK_RE = re.compile(r"<[^|>]*\|([^>]*)>")  # Slack 링크 문법 <url|표시 문구>
 
@@ -39,11 +39,11 @@ def _cell(a: int, b: int) -> str:
     return _pct(a, b, "") if b else "-"
 
 
-def _times(n: int, key: str = "") -> str:
-    """횟수 값 "n회(키)". 0이면 "-"."""
+def _times(n: int, key: str = "", site: str = "") -> str:
+    """횟수 값 "n회(키)". 0이면 "-". site가 있으면 키에 Jira 링크를 건다."""
     if not n:
         return "-"
-    return f"{n}회({key})" if key else f"{n}회"
+    return f"{n}회({_link(site, key)})" if key else f"{n}회"
 
 
 def _dur(minutes: float) -> str:
@@ -133,6 +133,43 @@ def _wrap(prefix: str, items: list[str], limit: int = LINE_MAX, sep: str = ", ")
     return [*lines, cur] if cur else lines
 
 
+def _wrap_paren(prefix: str, items: list[str], sep: str = ", ") -> list[str]:
+    """_wrap으로 나눈 줄의 끝에 닫는 괄호를 붙인다.
+
+    Args:
+        prefix: 첫 줄 앞 문구. 여는 괄호를 포함한다(예: "구두 피드백 대상 2명(").
+        items: 이어 적을 값.
+        sep: 값 사이 구분자.
+
+    Returns:
+        줄 목록. 마지막 줄 끝에 ")"가 있고, 닫는 괄호를 포함해 줄마다 LINE_MAX자 이내다. items가 비었으면 빈 목록.
+    """
+    lines = _wrap(prefix, items, LINE_MAX - 1, sep)
+    return [*lines[:-1], f"{lines[-1]})"] if lines else lines
+
+
+def _capped_paren(prefix: str, items: list[str], unit: str = "명", sep: str = ", ") -> str:
+    """prefix 뒤에 items를 sep로 이어 적고 ")"로 닫은 한 줄. LINE_MAX자를 넘으면 뒤 값부터 "외 n명"으로 줄인다.
+
+    Args:
+        prefix: 줄 앞 문구. 여는 괄호를 포함한다(예: "구두 피드백 대상 9명(").
+        items: 이어 적을 값.
+        unit: "외 n명"의 단위.
+        sep: 값 사이 구분자.
+
+    Returns:
+        한 줄. 닫는 괄호를 포함해 LINE_MAX자 이내다. 첫 값만 적어도 넘으면 첫 값은 줄이지 않고 적는다(이 줄은
+        LINE_MAX 상한에서 뺀다). 값이 둘 이상이면 나머지는 "외 n명"이다.
+    """
+    for rest in range(len(items)):
+        shown = items[: len(items) - rest] + ([f"외 {rest}{unit}"] if rest else [])
+        line = f"{prefix}{sep.join(shown)})"
+        if _vlen(line) <= LINE_MAX:
+            return line
+    rest = len(items) - 1
+    return f"{prefix}{sep.join(items[:1] + ([f'외 {rest}{unit}'] if rest else []))})"
+
+
 def _capped_wrap(items: list[str], max_lines: int, prefix: str = "", sep: str = ", ", unit: str = "종") -> list[str]:
     """_wrap으로 나눈 줄이 max_lines를 넘으면 뒤 값부터 "외 n종"(unit이 "개"이면 "외 n개")으로 줄인다.
 
@@ -155,8 +192,8 @@ def _capped_wrap(items: list[str], max_lines: int, prefix: str = "", sep: str = 
 
 
 def _name(name: str) -> str:
-    """담당자 표시 이름. NAME_MAX자를 넘으면 자르고 "…"를 붙인다. Slack 제어 문자는 바꾼다."""
-    return _esc(name if len(name) <= NAME_MAX else name[:NAME_MAX] + "…")
+    """담당자 표시 이름. 줄이지 않고 Slack 제어 문자만 바꾼다."""
+    return _esc(name)
 
 
 def _who(name: str) -> str:
@@ -164,32 +201,15 @@ def _who(name: str) -> str:
     return _name(name) if name else "-"
 
 
-def _shorten(text: str, room: int) -> str:
-    """text가 room자를 넘으면 앞 room-1자와 "…"로 줄인다."""
-    return text if len(text) <= room else text[: room - 1] + "…"
-
-
 def _width(text: str) -> int:
     """고정폭 글꼴에서 text가 차지하는 칸 수. 한글, 한자 같은 넓은 글자는 2칸, 그 밖의 글자는 1칸으로 센다."""
     return sum(2 if unicodedata.east_asian_width(c) in ("W", "F") else 1 for c in text)
 
 
-def _cut_width(text: str, room: int) -> str:
-    """text가 room칸을 넘으면 "…"를 붙여 room칸 이내로 줄인다. 글자를 앞에서부터 칸 수(_width)로 센다."""
-    if _width(text) <= room:
-        return text
-    kept = ""
-    for c in text:
-        if _width(kept + c) > room - 1:
-            break
-        kept += c
-    return kept + "…"
-
-
 def table_name(name: str) -> str:
     """code block 표에 적는 담당자 이름.
 
-    백틱을 모두 지운다. 지운 뒤 비거나 공백뿐이면 "-"를 적는다. 화면 폭이 NAME_MAX칸을 넘으면 "…"를 붙여 줄인다.
+    백틱을 모두 지운다. 지운 뒤 비거나 공백뿐이면 "-"를 적는다. 이름은 줄이지 않는다.
 
     Args:
         name: 담당자 이름.
@@ -198,47 +218,57 @@ def table_name(name: str) -> str:
         표 안에 적는 이름.
     """
     clean = name.replace("`", "")
-    return _cut_width(clean if clean.strip() else "-", NAME_MAX)
+    return clean if clean.strip() else "-"
 
 
-def member_table(header: list[str], rows: list[list[str]], limit: int = LINE_MAX) -> list[str]:
+def member_table(header: list[str], rows: list[list[str]]) -> list[str]:
     """담당자별 표를 Slack code block 줄로 만든다.
 
-    칸은 가장 넓은 값에 맞춰 공백으로 채우고(한글은 2칸으로 센다) 줄 끝 공백은 지운다. 칸 사이는 공백 두 칸이고,
-    줄(머리 줄 포함)의 화면 폭이 limit칸을 넘으면 한 칸으로 줄인다. 그래도 넘으면 첫 칸(이름)을 줄인다.
-    칸 값의 &, <, >는 채운 뒤에 바꾼다(Slack은 code block 안에서도 메시지 전체의 escape를 요구한다).
-    그래서 채우는 칸 수는 바꾸기 전 문자열로 센다.
+    칸은 가장 넓은 값에 맞춰 공백으로 채우고(한글은 2칸으로 센다) 줄 끝 공백은 지운다. 칸 사이는 항상 COL_GAP(공백
+    두 칸)이다. 표 행은 LINE_MAX 상한에서 빼서 줄이지 않는다. 칸 값의 &, <, >는 채운 뒤에 바꾼다(Slack은
+    code block 안에서도 메시지 전체의 escape를 요구한다). 그래서 채우는 칸 수는 바꾸기 전 문자열로 센다.
 
     Args:
         header: 칸 이름 목록.
         rows: 줄마다의 칸 값 목록(칸 수는 header와 같다). 첫 칸은 담당자 이름이다.
-        limit: 줄의 화면 폭 상한.
 
     Returns:
         "```"로 시작하고 끝나는 줄 목록.
     """
     widths = [max(_width(r[i]) for r in [header, *rows]) for i in range(len(header))]
-    gap = 2
-    if sum(widths) + gap * (len(widths) - 1) > limit:
-        gap = 1
-    over = sum(widths) + gap * (len(widths) - 1) - limit
-    if over > 0:  # 이름이 가장 긴 줄이 limit칸에 들도록 첫 칸을 줄인다. 머리 칸 이름보다는 줄이지 않는다
-        room = max(widths[0] - over, _width(header[0]))
-        rows = [[_cut_width(r[0], room), *r[1:]] for r in rows]
-        widths[0] = max(_width(r[0]) for r in [header, *rows])
-    body = [
-        (" " * gap).join(_esc(c) + " " * (w - _width(c)) for c, w in zip(r, widths)).rstrip() for r in [header, *rows]
-    ]
+    body = [COL_GAP.join(_esc(c) + " " * (w - _width(c)) for c, w in zip(r, widths)).rstrip() for r in [header, *rows]]
     return ["```", *body, "```"]
+
+
+def ticket_list_lines(tickets: Iterable[Ticket], site: str = "") -> list[str]:
+    """ticket 목록을 한 줄에 하나씩 적은 둘째 하위 줄. 줄 꼴은 "<링크|키> 담당자: 제목"이다.
+
+    ticket 키 순(짧은 키, 사전 순)이다. 담당자가 없으면 "-"를 적는다. 제목은 Slack 제어 문자를 바꾼 뒤 전체를
+    적는다. 줄이 LINE_MAX자를 넘어도 자르거나 감싸지 않는다(LINE_MAX 상한에서 뺀 줄). 제목이 비면 ": "와
+    제목을 적지 않는다.
+
+    Args:
+        tickets: ticket 기록.
+        site: Jira 사이트 주소. 비면 키에 링크를 걸지 않는다.
+
+    Returns:
+        Slack 본문 줄. tickets가 비었으면 빈 목록.
+    """
+    lines = []
+    for t in sorted(tickets, key=lambda t: (len(t.key), t.key)):
+        head = f"{_link(site, t.key)} {_who(t.assignee_name)}"
+        title = t.title.strip()
+        lines.append(_sub2(f"{head}: {_esc(title)}" if title else head))
+    return lines
 
 
 def top_ticket_lines(tickets: Iterable[Ticket], sp: Span, site: str = "") -> list[str]:
     """비용 상위 ticket 줄. 기간 안 실행의 API 환산 비용 합이 큰 ticket TOP_TICKETS개를 적는다.
 
     기간 안 실행이 1건 이상인 ticket만 넣는다. 비용이 없는 실행은 0으로 더한다. 같은 비용이면 ticket 키 순
-    (짧은 키, 사전 순)이다. ticket마다 한 줄 "<링크|키> 담당자 n.nn USD: 갈래 n · 갈래 n"이다.
-    갈래는 기간 안 실행을 BRANCHES 순서로 센 횟수이고 0회 갈래는 뺀다. 줄이 LINE_MAX자를 넘으면 뒤 갈래부터
-    "외 n종"으로 줄인다.
+    (짧은 키, 사전 순)이다. ticket마다 첫 줄 "<링크|키> 담당자 n.nn USD" 아래 하위 줄에 갈래를 적는다.
+    갈래는 기간 안 실행을 BRANCHES 순서로 센 횟수 "갈래 n"이고 0회 갈래는 뺀다. 갈래 줄이 LINE_MAX자를 넘으면
+    다음 하위 줄로 감싼다.
 
     Args:
         tickets: ticket 기록.
@@ -258,7 +288,6 @@ def top_ticket_lines(tickets: Iterable[Ticket], sp: Span, site: str = "") -> lis
     rows.sort(key=lambda x: (-round(x[1], 6), len(x[0].key), x[0].key))
     lines = [_item("비용 상위 ticket")]
     for t, cost, branches in rows[:TOP_TICKETS]:
-        prefix = f"{_link(site, t.key)} {_who(t.assignee_name)} {_usd(cost)}: "
-        reasons = [f"{ko} {branches[b]}" for b, ko in BRANCHES.items() if branches[b]]
-        lines.append(_sub(_capped_wrap(reasons, 1, prefix, " · ")[0]))
+        lines.append(_sub(f"{_link(site, t.key)} {_who(t.assignee_name)} {_usd(cost)}"))
+        lines += [_sub2(x) for x in _wrap("", [f"{ko} {branches[b]}" for b, ko in BRANCHES.items() if branches[b]])]
     return lines

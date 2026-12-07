@@ -9,7 +9,7 @@ import datetime as dt
 from collections.abc import Callable, Iterable
 
 from src.constant.check import CHECK_NAMES
-from src.constant.slack import LEAD_NAME_DEFAULT
+from src.constant.slack import LEAD_NAME_DEFAULT, SLACK_INDENT
 from src.constant.time import KST
 from src.jira.report import fetch
 from src.jira.report.fetch import PR_LIMIT
@@ -37,10 +37,11 @@ from src.jira.report.metrics import (
     usage,
     usage_judgement,
 )
-from src.jira.report.model import BRANCHES, TOKEN_KO, Span, Ticket
+from src.jira.report.model import BRANCHES, TOKEN_KO, Candidate, Span, Ticket
 from src.jira.report.period import add_months, months_span, quarter_first, span_text
 from src.jira.report.text import (
     LINE_MAX,
+    _capped_paren,
     _capped_wrap,
     _cell,
     _cont,
@@ -54,16 +55,16 @@ from src.jira.report.text import (
     _rate,
     _ratio,
     _seconds,
-    _shorten,
     _sub,
-    _sub2,
     _times,
     _usd,
     _vlen,
     _who,
     _wrap,
+    _wrap_paren,
     member_table,
     table_name,
+    ticket_list_lines,
     top_ticket_lines,
 )
 
@@ -72,7 +73,7 @@ TOP_YEAR = 3  # 연간 묶음에서 분기별 만족률을 적는 연간 ❌ 상
 KR_MAX = 5  # 분기 묶음에 적는 KR 행 수 상한. 넘으면 "외 n개"로 줄인다
 DEF_URL = "https://github.com/everex-ai/.github/blob/main/docs/jira-doc-agent/alerts.md"
 DEF_LINE = f"지표 정의: <{DEF_URL}|alerts.md>"  # 메시지 끝 줄. 앞에 빈 줄을 하나 둔다
-NEW_STATUS_LINES = 2  # 새 ticket, 업데이트 없음의 상태별 수 줄 수 상한. 넘으면 뒤 상태를 "외 n종"으로 줄인다
+NEW_STATUS_LINES = 2  # 새 ticket 진행 중 상태별 수 줄 수 상한. 넘으면 뒤 상태를 "외 n종"으로 줄인다
 MEMBER_HEAD = ["담당자", "첫 검수 통과", "최대 반복"]  # 팀원별 검수 결과 표의 앞 세 칸 이름
 Section = tuple[str, str, list[str]]  # (절 이름, 절 제목 뒤 설명, 절의 줄)
 
@@ -81,7 +82,8 @@ class Report:
     """정기 보고 하나의 계산 결과와 묶음별 메시지 조립.
 
     메시지는 굵은 제목과 대상 기간 줄, 번호를 붙인 절, 빈 줄, 지표 정의 줄 순서다. 절 제목은 "*n. 이름*" 줄이고
-    절 사이에 빈 줄을 하나씩 둔다. 절 안의 첫 단계 줄은 "• ", 그 아래는 한 단계씩 들여 쓴다.
+    절 사이에 빈 줄을 하나씩 둔다. 절 제목 아래 줄은 SLACK_INDENT 한 단계 더 들여 쓴다(assemble). 그래서 절 안의
+    첫 단계 줄은 4칸 "•", 그 아래는 8칸 "◦", 12칸 "‣"다. code block 표는 들여 쓰지 않는다.
     월간 묶음은 팀장 할 일, 판정 일치율, 팀 ticket 진행, 팀 검수 결과, 팀원별 검수 결과, Claude 사용량 절이다.
     분기 묶음은 팀장 할 일과 팀 ticket 진행 대신 KR 진행 절을 두고, 연간 묶음은 KR 진행 절도 없다.
     팀원별 검수 결과 절은 담당자 전원을 이름 순으로 code block 표에 적는다. 줄 수 상한은 없다.
@@ -139,15 +141,33 @@ class Report:
         for no, (name, note, body) in enumerate(sections, 1):
             head = f"*{no}. {name}*"
             if not note:
-                lines += ["", head, *body]
+                lines += ["", head, *self.indent(body)]
             elif _vlen(f"{head} {note}") <= LINE_MAX:
-                lines += ["", f"{head} {note}", *body]
+                lines += ["", f"{head} {note}", *self.indent(body)]
             else:
-                lines += ["", head, _item(note), *body]
+                lines += ["", head, *self.indent([_item(note), *body])]
         return "\n".join([*lines, "", DEF_LINE])
 
+    @staticmethod
+    def indent(body: list[str]) -> list[str]:
+        """절 제목 아래 줄을 SLACK_INDENT 한 단계 더 들여 쓴다. code block(``` 줄과 그 안의 줄)은 들여 쓰지 않는다.
+
+        Args:
+            body: 절 제목 아래 줄.
+
+        Returns:
+            들여 쓴 줄.
+        """
+        out: list[str] = []
+        in_code = False
+        for line in body:
+            out.append(line if in_code or line == "```" else f"{SLACK_INDENT}{line}")
+            if line == "```":
+                in_code = not in_code
+        return out
+
     def agreement_lines(self, label: str, a: dict) -> list[str]:
-        """판정 일치율 줄 "label x%(a/b건) · 최근 20건 x%(a/b건)".
+        """판정 일치율 줄 "label x%(a/b건), 최근 20건 x%(a/b건)".
 
         Args:
             label: 기간 이름(이번 달, 이번 분기, 연간).
@@ -158,8 +178,8 @@ class Report:
         """
         cur = f"{label} {_ratio(a['match'], a['judged'])}"
         recent = f"최근 {RECENT_N}건 {_ratio(a['recent_match'], a['recent_n'])}"
-        if _vlen(f"{cur} · {recent}") <= LINE_MAX:
-            return [_item(f"{cur} · {recent}")]
+        if _vlen(f"{cur}, {recent}") <= LINE_MAX:
+            return [_item(f"{cur}, {recent}")]
         return [_item(cur), _item(recent)]
 
     def agreement_note(self) -> str:
@@ -189,12 +209,36 @@ class Report:
         lines.append(_item(f"{lead} 확인까지 걸린 시간: {_median(lead_confirm_minutes(self.tickets, sp, self.lead))}"))
         return ("판정 일치율", self.agreement_note(), lines)
 
-    def todo_section(self, sp: Span, follow: dict[str, tuple[str, str]]) -> Section:
-        """팀장 할 일 절(월간 묶음). ready-to-done 전환 대기 ticket, 구두 피드백 대상, 지난달 피드백 대상 결과.
+    def candidate_lines(self, c: Candidate, named: bool) -> list[str]:
+        """구두 피드백 후보 한 명의 줄.
+
+        조건 A가 있으면 반려 ticket 한 줄(링크 문법을 뺀 길이가 50자를 넘으면 뒤 ticket을 "외 n개"로 줄임), 조건 B는
+        검사 ID마다 "{ID} ❌ n회: {검사 이름}" 한 줄이다. 검사 이름은 전체를 적고 줄이거나 감싸지 않는다(50자 상한에서 뺌).
+
+        Args:
+            c: 후보.
+            named: True이면 이름 줄을 앞에 두고 검사 ID 줄을 한 단계 들여 쓴다(후보가 2명 이상). False이면 이름 없이
+                반려 ticket 줄과 검사 ID 줄을 같은 단계에 적는다(후보가 1명).
+
+        Returns:
+            Slack 본문 줄.
+        """
+        prefix = f"{_name(c.name)}: " if named else ""
+        rejected = [f"{_link(self.site, key)} 반려 {n}회" for key, n in c.rejected]
+        lines = [_sub(x) for x in _capped_wrap(rejected, 1, prefix, unit="개")] or (
+            [_sub(_name(c.name))] if named else []
+        )
+        for cid, n in c.failed:
+            head, name = f"{cid} ❌ {n}회", CHECK_NAMES.get(cid, "")
+            lines.append(_sub(f"{head}: {name}" if name else head, 2 if named else 1))
+        return lines
+
+    def todo_section(self, sp: Span, follow: list[tuple[str, list[tuple[str, str]]]]) -> Section:
+        """팀장 할 일 절(월간 묶음). ready-to-done 전환 대기 ticket, 구두 피드백 대상, 지난달 피드백 대상 개선 여부.
 
         Args:
             sp: 대상 기간.
-            follow: 지난달 후보의 담당자 accountId -> (이름, 개선 여부 결과 값).
+            follow: 지난달 후보의 (이름, [(지난달 지적, 이번 달 결과)]) 목록(metrics.followup의 결과).
 
         Returns:
             절.
@@ -202,23 +246,27 @@ class Report:
         waiting = lead_wait_tickets(self.tickets, min(sp[1], self.now))
         lines = [_item(f"ready-to-done 전환 대기 {len(waiting)}건")]
         for t, days in waiting:
-            lines.append(_sub(f"{_link(self.site, t.key)} {_who(t.assignee_name)} · 대기 {days}영업일"))
-        cands = sorted(candidates(self.tickets, sp).items(), key=lambda x: (x[1].name.lower(), x[0]))
-        lines.append(_item(f"구두 피드백 대상 {len(cands)}명"))
-        for _, c in cands:
-            rejected = [f"{key} 반려 {n}회" for key, n in c.rejected]
-            lines += [_sub(x) for x in _capped_wrap(rejected, 1, f"{_name(c.name)}: ", unit="개")] or [
-                _sub(_name(c.name))
-            ]
-            for cid, n in c.failed:
-                head, name = f"{cid} ❌ {n}회", CHECK_NAMES.get(cid, "")
-                lines.append(_sub2(f"{head}: {_shorten(name, LINE_MAX - len(head) - 2)}" if name else head))
-        results = [f"{_name(name)} {res}" for name, res in sorted(follow.values(), key=lambda x: x[0].lower())]
-        lines += _item_cont(_wrap("지난달 피드백 대상 결과: ", results or ["없음"]))
+            lines.append(_sub(f"{_link(self.site, t.key)} {_who(t.assignee_name)}, 대기 {days}영업일"))
+        cands = [c for _, c in sorted(candidates(self.tickets, sp).items(), key=lambda x: (x[1].name.lower(), x[0]))]
+        head = f"구두 피드백 대상 {len(cands)}명"
+        lines.append(_item(_capped_paren(f"{head}(", [_name(c.name) for c in cands]) if cands else head))
+        for c in cands:
+            lines += self.candidate_lines(c, named=len(cands) > 1)
+        for name, items in sorted(follow, key=lambda x: x[0].lower()):
+            lines.append(_item(f"지난달 피드백 대상({_name(name)}) 개선 여부"))
+            for left, result in items:
+                lines += _cont(_wrap("", [left, f"→ {result}"], sep=" "))
+        if not follow:
+            lines.append(_item("지난달 피드백 대상 없음"))
         return (f"{_name(self.lead_name)} 할 일", "", lines)
 
     def progress_section(self, sp: Span) -> Section:
-        """팀 ticket 진행 절(월간 묶음). 월초 미완료 ticket의 진행, 새 ticket, 검색 한계 알림.
+        """팀 ticket 진행 절(월간 묶음). 지난달에서 넘어온 ticket, 이번 달에 만들어진 ticket, 다음 달로 넘어갈 ticket.
+
+        상태는 모두 대상 기간 끝 기준이다(ticket_overview). 다음 달로 넘어갈 ticket 수는 끝 상태가 done, Backlog,
+        Deleted가 아닌 ticket 수이고 다음 달 보고의 기존 ticket 수와 같다. 월초에 done이나 Backlog였다가 끝에
+        진행 상태인 ticket이 있으면 괄호 안에 "다시 열린 n"을 덧붙인다. 지난달에서 넘어온 ticket은 완료, 업데이트
+        있음, 업데이트 없음, Backlog·Deleted(0개이면 생략)로 나누고 묶음마다 ticket을 한 줄씩 적는다.
 
         Args:
             sp: 대상 기간.
@@ -227,20 +275,27 @@ class Report:
             절.
         """
         ov = ticket_overview(self.tickets, sp, sp[0])
-        head = f"월초 미완료 ticket {ov.existing}개"
-        parts = [
-            f"done {ov.updated_done}",
-            f"업데이트 있음 {ov.updated - ov.updated_done}",
-            f"업데이트 없음 {ov.idle_total}",
+        lines = [_item(f"지난달에서 넘어온 ticket {ov.existing}개")]
+        groups = [
+            (f"완료 {ov.existing_done}", ov.done_list),
+            (f"업데이트 있음 {ov.updated_open}", ov.updated_list),
+            (f"업데이트 없음 {ov.idle_total}", ov.idle_list),
         ]
-        lines = _item_cont(_wrap(f"{head}: ", parts, sep=" · "))
-        lines += [_sub(x) for x in _capped_wrap(_status_counts(ov.idle), NEW_STATUS_LINES, "업데이트 없음 상태: ")]
+        closed = sum(ov.existing_closed.values())
+        groups += [(f"Backlog·Deleted {closed}", ov.closed_list)] if closed else []
+        for head, group in groups:
+            lines += [_sub(head), *ticket_list_lines(group, self.site)]
         if not self.pr_ok:
             lines.append(_item("PR 검색 실패: PR 추가는 업데이트에서 뺌"))
         if self.pr_capped:
             lines.append(_item(f"PR 검색이 상한 {PR_LIMIT}건에 닿음"))
-        lines.append(_item(f"이번 달 새 ticket {ov.new_total}개"))
-        lines += [_sub(x) for x in _capped_wrap(_status_counts(ov.new), NEW_STATUS_LINES)]
+        lines += [_item(f"이번 달에 만들어진 ticket {ov.new_total}개"), _sub(f"이번 달 done {ov.new_done}")]
+        counts = _capped_wrap(_status_counts(ov.new_open), NEW_STATUS_LINES, f"진행 중 {ov.new_open_total}: ")
+        lines += _cont(counts or [f"진행 중 {ov.new_open_total}"])
+        lines += [_sub(x) for x in _wrap("", _status_counts(ov.new_closed))]
+        carry = [f"넘어온 {ov.existing_open}", f"만들어진 {ov.new_open_total}"]
+        carry += [f"다시 열린 {ov.reopened}"] if ov.reopened else []
+        lines += _item_cont(_wrap_paren(f"다음 달로 넘어갈 ticket {ov.carry}개(", carry))
         if len(self.tickets) >= fetch.SEARCH_LIMIT:
             lines.append(_item(f"검색 결과 상한 {fetch.SEARCH_LIMIT}개에 닿음: 빠진 ticket 있을 수 있음"))
         return ("팀 ticket 진행", "", lines)
@@ -276,7 +331,7 @@ class Report:
             first += f" (전월 {_rate(prev_pass, prev_total)})" if prev_total else " (전월 기록 없음)"
         lines = [*head, _item(first), *first_sub]
         if repeat:
-            lines.append(_item(f"최대 검수 반복 {_times(*max_request_count(self.tickets, sp))}"))
+            lines.append(_item(f"최대 검수 반복 {_times(*max_request_count(self.tickets, sp), self.site)}"))
         if stop:
             stop_ok, stop_n = r4_count(self.tickets, sp)
             lines.append(_item(f"stop 사유 기록률 {_ratio(stop_ok, stop_n) if stop_n else '대상 없음'}"))
@@ -356,14 +411,12 @@ class Report:
         """
         sp = self.cur
         prev_cands = candidates(self.tickets, self.prev)
-        results = followup(prev_cands, self.tickets, sp, self.prev)
-        follow = {aid: (name, res) for aid, (name, res, _) in zip(prev_cands, results)}
         sections = [
-            self.todo_section(sp, follow),
+            self.todo_section(sp, followup(prev_cands, self.tickets, sp, self.site)),
             self.agreement_section(sp, "이번 달"),
             self.progress_section(sp),
             self.review_section(sp, with_prev=True),
-            self.member_section(sp, idle=True, include=follow),
+            self.member_section(sp, idle=True, include=prev_cands),
             self.claude_section(sp, self.prev, "전월", monthly=True),
         ]
         return self.assemble(f"[{self.month} jira-doc 월간 보고]", sp, sections)
@@ -382,7 +435,12 @@ class Report:
         for r in rows[:KR_MAX]:
             rate = _pct(r.achieved, r.expected, "개") if r.expected else "-"
             miss = f"(달성 요약 줄 없음 {r.no_line}개)" if r.no_line else ""
-            lines += _cont(_wrap(f"{r.key or _esc(r.name)}: ", [f"done {r.done}개", f"달성률 {rate}{miss}"]))
+            lines += _cont(
+                _wrap(
+                    f"{_link(self.site, r.key) if r.key else _esc(r.name)}: ",
+                    [f"done {r.done}개", f"달성률 {rate}{miss}"],
+                )
+            )
         if len(rows) > KR_MAX:
             lines.append(_sub(f"외 {len(rows) - KR_MAX}개"))
         return ("KR 진행", "", lines)

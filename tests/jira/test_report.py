@@ -12,6 +12,7 @@ import re
 import sys
 import types
 import unicodedata
+from collections.abc import Iterable
 from pathlib import Path
 
 import pytest
@@ -251,12 +252,37 @@ def visible(line: str) -> str:
     return re.sub(r"`[^`]*`", "", LINK_RE.sub(r"\1", MARK_RE.sub("", line, count=1)))
 
 
-def assert_line_length(body: str, limit: int = 50) -> None:
+TICKET_LIST_RE = re.compile(
+    r"^[A-Z]+-\d+ .+$"
+)  # 넘어온 ticket 목록 줄 "키 담당자: 제목"(visible 기준, 담당자에 공백 가능)
+CHECK_LINE_RE = re.compile(r"^[A-Z]\d+ ❌ \d+회: .+$")  # 구두 피드백 검사 ID 줄 "ID ❌ n회: 검사 이름"(visible 기준)
+
+
+def is_free_line(line: str) -> bool:
+    """50자 상한에서 빼는 줄인지: 넘어온 ticket 목록 줄(‣)과 구두 피드백 검사 ID 줄(◦ 또는 ‣). 제목과 검사 이름을 줄이지 않는다."""
+    mark = line.lstrip()[:1]
+    text = visible(line)
+    return (mark == "‣" and bool(TICKET_LIST_RE.match(text))) or (
+        mark in ("◦", "‣") and bool(CHECK_LINE_RE.match(text))
+    )
+
+
+def assert_line_length(body: str, limit: int = 50, names: Iterable[str] = ()) -> None:
     """줄마다 글자 수(공백 포함)가 limit 이하. 목록 기호와 들여쓰기, Slack 링크 문법은 셈에서 뺀다.
 
-    code block 줄은 백틱 세 개로 둘러싼 줄이라 그대로 센다(code block 안에 백틱 한 쌍이 없다고 본다).
+    제목과 검사 이름을 줄이지 않는 두 종류의 줄(is_free_line)과 code block 표 행은 세지 않는다.
+    names에 담당자 이름을 넘기면 줄 안의 그 이름(escape한 꼴)은 글자 수에서 뺀다(이름은 줄이지 않으므로).
     """
-    long = [line for line in body.splitlines() if len(visible(line)) > limit]
+    long, in_code = [], False
+    for line in body.splitlines():
+        if line == "```":
+            in_code = not in_code
+            continue
+        text = visible(line)
+        for n in names:
+            text = text.replace(n.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;"), "")
+        if not in_code and len(text) > limit and not is_free_line(line):
+            long.append(line)
     assert long == []
 
 
@@ -585,37 +611,63 @@ def test_candidates_conditions_a_b(rp_period, rp_fetch, rp_metrics, ja):
     assert cands["acc-lee"].failed == [("T2", 2), ("T4", 2)]
 
 
-def test_followup_four_results(rp_period, rp_fetch, rp_metrics, ja):
-    """11월 후보 네 명(모두 T2 ❌ 2회, 11월 첫 검수 통과율 0/1)의 12월 개선 여부."""
+def test_followup_items(rp_period, rp_fetch, rp_metrics, ja):
+    """지난달 후보의 항목마다 이번 달 결과. 조건 B는 검사 ID마다 이번 달 ❌ 횟수, 조건 A는 반려 2회 이상 ticket 유무."""
 
     def person(who: dict, december: list[dict]) -> dict:
         nov = [
-            review(ja, "2026-11-10T10:00", "fix", checks(T2="fail")),
-            review(ja, "2026-11-12T10:00", "fix", checks(T2="fail")),
+            review(ja, "2026-11-10T10:00", "fix", checks(T2="fail", T4="fail")),
+            review(ja, "2026-11-12T10:00", "fix", checks(T2="fail", T4="fail")),
         ]
         return {
             f"{who['accountId']}-1": ticket(who=who, comments=nov),
             f"{who['accountId']}-2": ticket(who=who, comments=december),
         }
 
-    a, b, c, d = ({**KIM, "accountId": f"acc-{x}", "displayName": f"담당{x}"} for x in "abcd")
+    a, b, c, d, e, f = ({**KIM, "accountId": f"acc-{x}", "displayName": f"담당{x}"} for x in "abcdef")
+    nov_rejects = [change(f"2026-11-0{n}T10:00", "ready-to-done", "In Progress") for n in (2, 3)]
+    specs = {
+        **person(a, [review(ja, "2026-12-03T10:00", "fix", checks(T2="fail"))]),  # T2 재발, T4 0회
+        **person(b, [review(ja, "2026-12-03T10:00", "pass", checks(T2="pass"))]),  # 모두 0회
+        **person(c, [review(ja, "2026-12-03T10:00", "fix", checks(T2="pass", R3="fail"))]),  # T2, T4 모두 0회
+        **person(d, []),  # 12월 검수 없음
+        **person(
+            f, [doc(ja, "2026-12-03T10:00", checks(T2="fail"))]
+        ),  # 12월 검수 comment 없이 문서화 리뷰 comment만 있음
+        "E-1": ticket(who=e, changelog=nov_rejects),  # 조건 A: 11월 반려 2회
+        "E-2": ticket(who=e, comments=[review(ja, "2026-12-03T10:00", "pass", checks(T1="pass"))]),
+        "E-3": ticket(  # 12월 반려 3회(9, 10, 11일)
+            who=e, changelog=[change(f"2026-12-{n:02d}T10:00", "ready-to-done", "In Progress") for n in (9, 10, 11)]
+        ),
+    }
+    tickets = load(rp_fetch, specs)
+    dec, nov = month(rp_period, "2026-12"), month(rp_period, "2026-11")
+    prev = rp_metrics.candidates(tickets, nov)
+    assert set(prev) == {"acc-a", "acc-b", "acc-c", "acc-d", "acc-e", "acc-f"}
+    result = dict(rp_metrics.followup(prev, tickets, dec))
+    assert result["담당a"] == [("T2 ❌ 2회", "이번 달 1회: ❌"), ("T4 ❌ 2회", "이번 달 0회: ✅")]
+    assert result["담당b"] == [("T2 ❌ 2회", "이번 달 0회: ✅"), ("T4 ❌ 2회", "이번 달 0회: ✅")]
+    assert result["담당c"] == [("T2 ❌ 2회", "이번 달 0회: ✅"), ("T4 ❌ 2회", "이번 달 0회: ✅")]
+    assert result["담당d"] == [("T2 ❌ 2회", "-(이번 달 검수 없음)"), ("T4 ❌ 2회", "-(이번 달 검수 없음)")]
+    # 문서화 리뷰 comment만 있어도 "검수 없음"이 아니고 그 comment의 ❌를 셈
+    assert result["담당f"] == [("T2 ❌ 2회", "이번 달 1회: ❌"), ("T4 ❌ 2회", "이번 달 0회: ✅")]
+    assert result["담당e"] == [("E-1 반려 2회", "이번 달 E-3 반려 3회: ❌")]
+    # 이번 달 반려 2회 이상 ticket이 없으면 ✅(E-3의 반려가 1회뿐인 경우)
     tickets = load(
         rp_fetch,
         {
-            **person(a, [review(ja, "2026-12-03T10:00", "fix", checks(T2="fail"))]),  # 재발
-            **person(b, [review(ja, "2026-12-03T10:00", "pass", checks(T2="pass"))]),  # 개선: 0/1 -> 1/1
-            **person(c, [review(ja, "2026-12-03T10:00", "fix", checks(T2="pass", R3="fail"))]),  # 유지: 0/1 -> 0/1
-            **person(d, []),  # 판단 불가: 12월 검수 없음
+            **specs,
+            "E-3": ticket(who=e, changelog=[change("2026-12-09T10:00", "ready-to-done", "In Progress")]),
         },
     )
-    dec, nov = month(rp_period, "2026-12"), month(rp_period, "2026-11")
-    prev = rp_metrics.candidates(tickets, nov)
-    assert set(prev) == {"acc-a", "acc-b", "acc-c", "acc-d"}
-    result = {name: (res, detail) for name, res, detail in rp_metrics.followup(prev, tickets, dec, nov)}
-    assert result["담당a"] == ("재발", ["이번 달 T2 ❌ 1회"])
-    assert result["담당b"] == ("개선", ["지난달 첫 검수 통과율 0.0%(0/1건)", "이번 달 첫 검수 통과율 100.0%(1/1건)"])
-    assert result["담당c"] == ("유지", ["지난달 첫 검수 통과율 0.0%(0/1건)", "이번 달 첫 검수 통과율 0.0%(0/1건)"])
-    assert result["담당d"] == ("판단 불가", ["이번 달 검수 comment 0건"])
+    assert dict(rp_metrics.followup(rp_metrics.candidates(tickets, nov), tickets, dec))["담당e"] == [
+        ("E-1 반려 2회", "이번 달 반려 2회 이상 ticket 없음: ✅")
+    ]
+    # 검수 comment가 없는 달에는 조건 A 항목도 ✅, ❌ 대신 "-(이번 달 검수 없음)"
+    only_a = load(rp_fetch, {"E-1": specs["E-1"]})
+    assert rp_metrics.followup(rp_metrics.candidates(only_a, nov), only_a, dec) == [
+        ("담당e", [("E-1 반려 2회", "-(이번 달 검수 없음)")])
+    ]
 
 
 def test_judge_cells_and_exclusions(rp_period, rp_fetch, rp_metrics, ja):
@@ -723,7 +775,7 @@ def assert_shape(msg: str, title: str, span: str, sections: list[str] = MONTHLY)
     """메시지 하나의 공통 규칙.
 
     제목 줄(굵은 제목, 대상 기간), 번호를 붙인 절 제목과 순서, 절 앞의 빈 줄, 끝의 지표 정의 줄,
-    절 아래 줄의 들여쓰기와 기호(• 첫 단계, 4칸 ◦, 8칸 이상 ‣), code block 밖 줄마다 50자 이내.
+    절 아래 줄의 들여쓰기와 기호(4칸 •, 8칸 ◦, 12칸 이상 ‣), code block 밖 줄마다 50자 이내.
     """
     lines = msg.splitlines()
     assert lines[0] == f"*{title}* {span}"
@@ -740,7 +792,8 @@ def assert_shape(msg: str, title: str, span: str, sections: list[str] = MONTHLY)
         elif in_code or line == "" or TITLE_RE.fullmatch(line):
             continue
         else:
-            assert line.startswith(("• ", "    ◦ ", "        ‣ ", "            ‣ ")), line
+            # 절 제목 아래 줄은 한 단계 더 들여 씀: 4칸 •, 8칸 ◦, 12칸 이상 ‣
+            assert line.startswith(("    • ", "        ◦ ", "            ‣ ", "                ‣ ")), line
     assert not in_code
     assert_line_length(msg)
 
@@ -764,36 +817,41 @@ def test_bundles_by_month_and_empty_data(rp_period, rp_message, rp_run, m):
     assert "기록 없음임" not in body
     assert "PR 검색 실패" not in body
     assert block(msgs[0], "*1. Kai 할 일*", 4) == [
-        "• ready-to-done 전환 대기 0건",
-        "• 구두 피드백 대상 0명",
-        "• 지난달 피드백 대상 결과: 없음",
+        "    • ready-to-done 전환 대기 0건",
+        "    • 구두 피드백 대상 0명",
+        "    • 지난달 피드백 대상 없음",
         "",
     ]
     assert block(msgs[0], "*2. 판정 일치율* (CI agent 검수 결과와 Kai 전환 비교)", 3) == [
-        "• 이번 달 - · 최근 20건 -",
-        "• Kai 확인까지 걸린 시간: -",
+        "    • 이번 달 -, 최근 20건 -",
+        "    • Kai 확인까지 걸린 시간: -",
         "",
     ]
-    assert block(msgs[0], "*3. 팀 ticket 진행*", 4) == [
-        "• 월초 미완료 ticket 0개: done 0 · 업데이트 있음 0 · 업데이트 없음 0",
-        "• 이번 달 새 ticket 0개",
+    assert block(msgs[0], "*3. 팀 ticket 진행*", 9) == [
+        "    • 지난달에서 넘어온 ticket 0개",
+        "        ◦ 완료 0",
+        "        ◦ 업데이트 있음 0",
+        "        ◦ 업데이트 없음 0",
+        "    • 이번 달에 만들어진 ticket 0개",
+        "        ◦ 이번 달 done 0",
+        "        ◦ 진행 중 0",
+        "    • 다음 달로 넘어갈 ticket 0개(넘어온 0, 만들어진 0)",
         "",
-        "*4. 팀 검수 결과*",
     ]
     assert block(msgs[0], "*4. 팀 검수 결과*", 3) == [
-        "• 첫 검수 통과율 - (전월 기록 없음)",
-        "• 최대 검수 반복 -",
-        "• stop 사유 기록률 대상 없음",
+        "    • 첫 검수 통과율 - (전월 기록 없음)",
+        "    • 최대 검수 반복 -",
+        "    • stop 사유 기록률 대상 없음",
     ]
-    assert block(msgs[0], "*5. 팀원별 검수 결과*", 1) == ["• 기록 없음"]
+    assert block(msgs[0], "*5. 팀원별 검수 결과*", 1) == ["    • 기록 없음"]
     for i, msg in enumerate(msgs):
         want = [
-            "• API 환산 금액 0.00 USD (직전 기록 없음)",
-            "• 자동 검수 소요 시간 -",
-            "• 비용 상위 ticket: -",
+            "    • API 환산 금액 0.00 USD (직전 기록 없음)",
+            "    • 자동 검수 소요 시간 -",
+            "    • 비용 상위 ticket: -",
         ]
         if i == 2:  # 연간 묶음
-            want.insert(1, "    ◦ 분기별: Q1 -, Q2 -, Q3 -, Q4 -")
+            want.insert(1, "        ◦ 분기별: Q1 -, Q2 -, Q3 -, Q4 -")
         title = msg.splitlines().index(next(x for x in msg.splitlines() if x.endswith(". Claude 사용량*")))
         assert msg.splitlines()[title + 1 : title + 1 + len(want)] == want
     # 읽기 시작 달: 전월, 분기 묶음이 붙는 달은 전 분기 첫 달, 연간 묶음이 붙는 달은 전년 1월(JQL은 하루 앞선 날)
@@ -1018,40 +1076,46 @@ def test_lead_wait_counts_until_now(rp_time, rp_fetch, rp_message):
         tickets, "2026-12", LEAD_ID, now=rp_message.dt.datetime(2026, 12, 10, 12, tzinfo=rp_time.KST)
     )
     assert block(mid.monthly_message(), "*1. 팀장 할 일*", 3) == [
-        "• ready-to-done 전환 대기 1건",
-        "    ◦ W1 - · 대기 7영업일",  # 12-02–12-10의 영업일. 담당자 없음, site 없음이라 링크 없음
-        "• 구두 피드백 대상 0명",
+        "    • ready-to-done 전환 대기 1건",
+        "        ◦ W1 -, 대기 7영업일",  # 12-02–12-10의 영업일. 담당자 없음, site 없음이라 링크 없음
+        "    • 구두 피드백 대상 0명",
     ]
     assert "- ready-to-done ticket: 1건(최장 7영업일)" in mid.summary_lines()
     full = rp_message.Report(tickets, "2026-12", LEAD_ID)  # 실행 시각 2027-01-01(clock fixture): 기간 끝까지 셈
     assert block(full.monthly_message(), "*1. 팀장 할 일*", 5) == [  # 12-02–12-31의 영업일. 대기일 큰 순
-        "• ready-to-done 전환 대기 3건",
-        "    ◦ W1 - · 대기 22영업일",
-        "    ◦ NEW - · 대기 12영업일",
-        "    ◦ W2 - · 대기 9영업일",
-        "• 구두 피드백 대상 0명",
+        "    • ready-to-done 전환 대기 3건",
+        "        ◦ W1 -, 대기 22영업일",
+        "        ◦ NEW -, 대기 12영업일",
+        "        ◦ W2 -, 대기 9영업일",
+        "    • 구두 피드백 대상 0명",
     ]
 
 
 def test_idle_status_names(rp_period, rp_fetch, rp_message):
-    """업데이트 없음은 기간 끝 상태 이름으로 STATUS_ORDER 순(목록 밖 상태는 뒤에 이름 순), 두 줄 이내로 적음."""
+    """업데이트 없음 묶음은 상태 이름과 상관없이 끝 상태가 진행 상태인 ticket을 키 순으로 한 줄씩 적음."""
     old = "2026-10-01T09:00"
     names = ["QA", "ready-to-done", "To Do", "In Progress", "In Progress"]
     tickets = load(rp_fetch, {f"INNO-{i}": ticket(created=old, status=n) for i, n in enumerate(names)})
     lines = rp_message.Report(tickets, "2026-12", LEAD_ID).progress_section(month(rp_period, "2026-12"))[2]
-    assert lines[:4] == [
-        "• 월초 미완료 ticket 5개: done 0 · 업데이트 있음 0 · 업데이트 없음 5",
-        "    ◦ 업데이트 없음 상태: To Do 1, In Progress 2",
-        "    ◦ ready-to-done 1, QA 1",
-        "• 이번 달 새 ticket 0개",
+    assert lines[:10] == [
+        "• 지난달에서 넘어온 ticket 5개",
+        "    ◦ 완료 0",
+        "    ◦ 업데이트 있음 0",
+        "    ◦ 업데이트 없음 5",
+        "        ‣ INNO-0 -",  # 담당자도 제목도 없으면 키와 "-"만 적음
+        "        ‣ INNO-1 -",
+        "        ‣ INNO-2 -",
+        "        ‣ INNO-3 -",
+        "        ‣ INNO-4 -",
+        "• 이번 달에 만들어진 ticket 0개",
     ]
     many = [f"상태{i:02d}" for i in range(12)]
     tickets = load(rp_fetch, {f"INNO-{i}": ticket(created=old, status=n) for i, n in enumerate(many)})
     lines = rp_message.Report(tickets, "2026-12", LEAD_ID).progress_section(month(rp_period, "2026-12"))[2]
-    assert lines[1:4] == [
-        "    ◦ 업데이트 없음 상태: 상태00 1, 상태01 1, 상태02 1, 상태03 1, 상태04 1",
-        "    ◦ 상태05 1, 상태06 1, 상태07 1, 상태08 1, 상태09 1, 외 2종",
-        "• 이번 달 새 ticket 0개",
+    assert lines[3:17] == [
+        "    ◦ 업데이트 없음 12",
+        *[f"        ‣ INNO-{i} -" for i in range(12)],
+        "• 이번 달에 만들어진 ticket 0개",
     ]
 
 
@@ -1085,12 +1149,26 @@ def test_pr_search_failure(rp_fetch, rp_message, rp_run, sample, monkeypatch, no
         FakeJira(sample, SUBTASKS), "2026-12", LEAD_ID, summ, pr_search=lambda *a: seen.append(a) or None
     )
     assert seen == [("everex-ai", rp_message.dt.date(2026, 11, 30), rp_message.dt.date(2026, 12, 31))]
-    assert block(msgs[0], "*3. 팀 ticket 진행*", 4) == [
-        # PR 추가만 있는 INNO-113이 업데이트에서 빠짐: 업데이트 있음 4(= 6 - 2), 업데이트 없음 4
-        "• 월초 미완료 ticket 10개: done 2 · 업데이트 있음 4 · 업데이트 없음 4",
-        "    ◦ 업데이트 없음 상태: In Progress 3, ready-to-done 1",
-        "• PR 검색 실패: PR 추가는 업데이트에서 뺌",
-        "• 이번 달 새 ticket 2개",
+    lk = lambda k: f"<{SITE}/browse/{k}|{k}>"  # noqa: E731
+    assert block(msgs[0], "*3. 팀 ticket 진행*", 17) == [
+        # PR 추가만 있는 INNO-113이 업데이트에서 빠짐: 업데이트 있음 4(103, 110–112), 업데이트 없음 4(107–109, 113)
+        "    • 지난달에서 넘어온 ticket 10개",
+        "        ◦ 완료 2",
+        f"            ‣ {lk('INNO-101')} 김담당: PoseNet-S 경량화로 엣지 기기 실시간 추론 달성",
+        f"            ‣ {lk('INNO-102')} 이담당: 검색 결과 &amp; 정렬 개선",
+        "        ◦ 업데이트 있음 4",
+        f"            ‣ {lk('INNO-103')} 박담당: 로그인 실패 버그",
+        f"            ‣ {lk('INNO-110')} 이담당",
+        f"            ‣ {lk('INNO-111')} 김담당",
+        f"            ‣ {lk('INNO-112')} 박담당",
+        "        ◦ 업데이트 없음 4",
+        f"            ‣ {lk('INNO-107')} 박담당",
+        f"            ‣ {lk('INNO-108')} 박담당",
+        f"            ‣ {lk('INNO-109')} 김담당",
+        f"            ‣ {lk('INNO-113')} 이담당",
+        "    • PR 검색 실패: PR 추가는 업데이트에서 뺌",
+        "    • 이번 달에 만들어진 ticket 2개",
+        "        ◦ 이번 달 done 0",
     ]
     assert all("PR 검색 실패" not in m for m in msgs[1:])
     assert "- PR 검색 실패: PR 추가는 업데이트에서 뺌" in summ.extra
@@ -1147,13 +1225,14 @@ def test_member_table_alignment(rp_text):
 
 
 def test_table_name(rp_text):
-    """표 안 이름: 백틱을 모두 지우고 비거나 공백뿐이면 "-", 화면 폭이 12칸을 넘으면 "…"를 붙여 12칸 이내로 줄임(한글은 5자와 "…")."""
+    """표 안 이름: 백틱을 모두 지우고 비거나 공백뿐이면 "-". 이름이 길어도 줄이지 않음."""
     name = rp_text.table_name
-    assert name("가나다라마바") == "가나다라마바"  # 화면 폭 12칸: 그대로
-    assert name("가나다라마바사") == "가나다라마…"
-    assert name("가나다라마바사아자차카타파하") == "가나다라마…"
-    assert name("Alexander Hamilton-Smith") == "Alexander H…"
-    assert name("Alexander H.") == "Alexander H."  # 12칸: 그대로
+    assert name("가나다라마바") == "가나다라마바"
+    assert name("가나다라마바사") == "가나다라마바사"  # 화면 폭 14칸이어도 줄이지 않음
+    assert name("가나다라마바사아자차카타파하") == "가나다라마바사아자차카타파하"
+    assert name("Alexander Hamilton-Smith") == "Alexander Hamilton-Smith"
+    assert name("Alexander H.") == "Alexander H."
+    assert name("가나다 Alexander 김") == "가나다 Alexander 김"  # 한글·영문 혼합
     assert name("a```b") == "ab"
     assert name("``````") == "-"
     assert name("``") == "-"
@@ -1161,63 +1240,63 @@ def test_table_name(rp_text):
     assert name("` `") == "-"  # 지운 뒤 공백뿐
     assert name("a`b``c") == "abc"
     assert name("") == "-"
-    assert rp_text._name("가나다라마바사아자차카타파하") == "가나다라마바사아자차카타…"  # 표 밖은 12자 기준
+    assert rp_text._name("가나다라마바사아자차카타파하") == "가나다라마바사아자차카타파하"  # 표 밖 이름도 줄이지 않음
+    assert rp_text._name("R&D<팀>") == "R&amp;D&lt;팀&gt;"  # Slack 제어 문자만 바꿈
 
 
-def test_member_table_rows_fit_50_columns(rp_run, ja):
-    """이름이 한글 12자인 담당자와 "Alexander Hamilton-Smith"가 함께 있고 칸 값이 2자리 수일 때 화면 폭 50칸 이내.
+def test_member_table_keeps_long_mixed_names_and_aligns(rp_run, ja):
+    """긴 한글, 영문, 한글·영문 혼합 이름을 줄이지 않고, 칸 사이는 항상 두 칸이며, 칸 시작 위치가 모든 줄에서 같음.
 
-    월간 표(업데이트 없음 칸)와 분기 표(stop 사유 칸 100.0%(10/10))의 최악 경우다. 머리 줄도 센다.
-    칸 사이는 두 칸이면 53칸이 되므로 한 칸으로 줄어든다.
+    표 행은 50칸 상한에서 뺀다. 월간 표와 분기 표 모두 이름 전체가 나오고 칸이 한글 2칸 기준으로 맞는다.
     """
     korean = {"accountId": "acc-ko", "displayName": "가나다라마바사아자차카타", "accountType": "atlassian"}
     latin = {"accountId": "acc-en", "displayName": "Alexander Hamilton-Smith", "accountType": "atlassian"}
+    mixed = {"accountId": "acc-mx", "displayName": "김Alex 박Hamilton 이", "accountType": "atlassian"}
     rvs = [review(ja, "2026-12-03T10:00", "pass", checks(T1="pass", R4="pass"))]
-    specs = {f"INNO-{i}": ticket(who=who, comments=rvs) for i, who in enumerate([korean, latin] * 10, 1)}
+    specs = {f"INNO-{i}": ticket(who=who, comments=rvs) for i, who in enumerate([korean, latin, mixed] * 4, 1)}
     monthly, quarterly, _ = rp_run.run_report(FakeJira(specs), "2026-12", LEAD_ID, Summ())
     assert code_rows(monthly) == [
-        "담당자       첫 검수 통과  최대 반복 업데이트 없음",
-        "Alexander H… 100.0%(10/10) -         0개",
-        "가나다라마…  100.0%(10/10) -         0개",
+        "담당자                    첫 검수 통과  최대 반복  업데이트 없음",
+        "Alexander Hamilton-Smith  100.0%(4/4)   -          0개",
+        "가나다라마바사아자차카타  100.0%(4/4)   -          0개",
+        "김Alex 박Hamilton 이      100.0%(4/4)   -          0개",
     ]
     assert code_rows(quarterly) == [
-        "담당자       첫 검수 통과  최대 반복 stop 사유",
-        "Alexander H… 100.0%(10/10) -         100.0%(10/10)",
-        "가나다라마…  100.0%(10/10) -         100.0%(10/10)",
+        "담당자                    첫 검수 통과  최대 반복  stop 사유",
+        "Alexander Hamilton-Smith  100.0%(4/4)   -          100.0%(4/4)",
+        "가나다라마바사아자차카타  100.0%(4/4)   -          100.0%(4/4)",
+        "김Alex 박Hamilton 이      100.0%(4/4)   -          100.0%(4/4)",
     ]
     for rows in (code_rows(monthly), code_rows(quarterly)):
-        assert max(disp_width(x) for x in rows) <= 50
-    assert max(disp_width(x) for x in code_rows(quarterly)) == 50
+        assert max(disp_width(x) for x in rows) > 50  # 표 행은 50칸을 넘어도 줄이지 않음
+        starts = {disp_width(x[: x.index(c)]) for x, c in zip(rows, ("첫", "100.0%", "100.0%", "100.0%"))}
+        assert len(starts) == 1  # 둘째 칸이 모든 줄에서 같은 화면 폭에서 시작함
 
 
-def test_member_table_shrinks_name_when_still_too_wide(rp_text):
-    """칸 간격을 한 칸으로 줄여도 50칸을 넘으면(세 자리 수) 이름 칸을 줄임."""
-    rows = [["Alexander H…", "100.0%(100/100)", "99회", "100.0%(100/100)"], ["가나다라마…", "-", "-", "-"]]
+def test_member_table_never_shrinks_gap_or_name(rp_text):
+    """줄이 50칸을 넘어도(세 자리 수, 매우 넓은 칸) 칸 사이는 두 칸이고 이름도 그대로임. 칸은 한글 2칸 기준으로 맞음."""
+    rows = [
+        ["Alexander Hamilton-Smith", "100.0%(100/100)", "99회", "100.0%(100/100)"],
+        ["가나다라마바사아자", "-", "-", "-"],
+    ]
     table = rp_text.member_table(["담당자", "첫 검수 통과", "최대 반복", "stop 사유"], rows)
     assert table[1:-1] == [
-        "담당자   첫 검수 통과    최대 반복 stop 사유",
-        "Alexand… 100.0%(100/100) 99회      100.0%(100/100)",
-        "가나다…  -               -         -",
+        "담당자                    첫 검수 통과     최대 반복  stop 사유",
+        "Alexander Hamilton-Smith  100.0%(100/100)  99회       100.0%(100/100)",
+        "가나다라마바사아자        -                -          -",
     ]
-    assert max(disp_width(x) for x in table[1:-1]) == 50
-
-
-def test_member_table_name_column_stops_at_header_width(rp_text):
-    """이름 칸은 머리 칸 "담당자"의 폭(6칸)보다 줄이지 않음. 다른 칸이 너무 넓어 50칸을 넘어도 허용함."""
-    wide = "9" * 20  # 칸 값이 매우 넓은 경우
-    rows = [["Alexander H…", wide, "-", wide], ["가나다라마…", "-", "-", "-"]]
-    table = rp_text.member_table(["담당자", "첫 검수 통과", "최대 반복", "stop 사유"], rows)
+    assert max(disp_width(x) for x in table[1:-1]) > 50
+    wide = "9" * 40  # 칸 값이 매우 넓은 경우
+    table = rp_text.member_table(["담당자", "첫 검수 통과", "최대 반복"], [["가나다라마바", wide, "-"]])
     assert table[1:-1] == [
-        "담당자 첫 검수 통과         최대 반복 stop 사유",
-        "Alexa… " + wide + " -         " + wide,
-        "가나…  -                    -         -",
+        "담당자" + " " * 8 + "첫 검수 통과" + " " * 30 + "최대 반복",
+        "가나다라마바  " + wide + "  -",
     ]
-    assert disp_width(table[2]) > 50  # 이름 칸이 6칸에서 멈춰 50칸을 넘음
-    assert [x.split(" ")[0] for x in table[1:-1]] == ["담당자", "Alexa…", "가나…"]
+    assert [disp_width(x) for x in table[1:-1]] == [65, 57]
 
 
-def test_long_member_name_is_cut(rp_run, ja):
-    """표 안 이름은 화면 폭 12칸으로 줄이고 &, <, >를 바꿈. 이름이 백틱뿐이면 "-"를 적음."""
+def test_long_member_name_is_not_cut(rp_run, ja):
+    """표 안 이름은 줄이지 않고 &, <, >를 바꿈. 이름이 백틱뿐이면 "-"를 적음."""
     long = {"accountId": "acc-long", "displayName": "가나다라마바사아자차카타파하", "accountType": "atlassian"}
     amp = {"accountId": "acc-amp", "displayName": "R&D<팀>", "accountType": "atlassian"}
     tick = {"accountId": "acc-tick", "displayName": "``````", "accountType": "atlassian"}
@@ -1225,8 +1304,12 @@ def test_long_member_name_is_cut(rp_run, ja):
     specs = {f"INNO-{i}": ticket(who=w, comments=review_) for i, w in enumerate([long, amp, tick], 1)}
     for msg in rp_run.run_report(FakeJira(specs), "2026-12", LEAD_ID, Summ()):
         rows = code_rows(msg)
-        assert [x.split("  ")[0].split(" ")[0] for x in rows[1:]] == ["-", "R&amp;D&lt;팀&gt;", "가나다라마…"]
-        assert "파하" not in msg and "```" not in "\n".join(rows)
+        assert [x.split("  ")[0].split(" ")[0] for x in rows[1:]] == [
+            "-",
+            "R&amp;D&lt;팀&gt;",
+            "가나다라마바사아자차카타파하",
+        ]
+        assert "…" not in "\n".join(rows) and "```" not in "\n".join(rows)
 
 
 def test_description_edit_outside_deliverables_only(rp_parse):
@@ -1250,15 +1333,18 @@ def test_description_edit_outside_deliverables_only(rp_parse):
 
 
 def test_new_ticket_statuses_and_worst_case_lines(rp_run):
-    """새 ticket 상태가 많아도 줄마다 50자 이내이고, 하위 줄은 두 줄 이내."""
+    """새 ticket은 done, 진행 중(상태별 수), Backlog 줄로 나눠 적고 줄마다 50자 이내이며 진행 중 줄은 두 줄 이내."""
     statuses = ["To Do", "In Progress", "ready-to-done", "done", "Backlog"]
     five = {f"INNO-{i}": ticket(created="2026-12-10T10:00", status=st) for i, st in enumerate(statuses, 1)}
     monthly = rp_run.run_report(FakeJira(five), "2026-11", LEAD_ID, Summ())[0]  # 12월 생성: 11월 보고에는 안 나옴
-    assert "• 이번 달 새 ticket 0개" in monthly
+    assert "    • 이번 달에 만들어진 ticket 0개" in monthly
     monthly = rp_run.run_report(FakeJira(five), "2026-12", LEAD_ID, Summ())[0]
-    assert block(monthly, "• 이번 달 새 ticket 5개", 2) == [
-        "    ◦ To Do 1, In Progress 1, ready-to-done 1, done 1",
-        "    ◦ Backlog 1",
+    assert block(monthly, "    • 이번 달에 만들어진 ticket 5개", 5) == [
+        "        ◦ 이번 달 done 1",
+        "        ◦ 진행 중 3: To Do 1, In Progress 1, ready-to-done 1",
+        "        ◦ Backlog 1",
+        "    • 다음 달로 넘어갈 ticket 3개(넘어온 0, 만들어진 3)",
+        "",
     ]
     assert_line_length(monthly)
 
@@ -1266,8 +1352,8 @@ def test_new_ticket_statuses_and_worst_case_lines(rp_run):
 def test_worst_case_lines_stay_within_50_chars(rp_fetch, rp_run, ja, monkeypatch):
     """선택 줄이 모두 나와도 월간 묶음은 줄마다 50자 이내이고, 팀원 20명이 전원 표에 나옴.
 
-    선택 줄: 업데이트 없음 두 줄, PR 상한, 새 ticket 하위 두 줄, 검색 상한, 비용 기록 없음, 비용 상위 세 ticket.
-    담당자 이름은 12자(한글)이고 표 행도 50자 이내다.
+    선택 줄: 업데이트 없음 ticket 목록 줄(50자 상한에서 뺌), PR 상한, 새 ticket 하위 두 줄, 검색 상한,
+    비용 기록 없음, 비용 상위 세 ticket. 담당자 이름은 한글 13자이고 표 행은 50자 상한에서 뺀다.
     """
     monkeypatch.setattr(rp_fetch, "SEARCH_LIMIT", 1)
     people = [
@@ -1296,25 +1382,34 @@ def test_worst_case_lines_stay_within_50_chars(rp_fetch, rp_run, ja, monkeypatch
     prs = [{"title": "x", "createdAt": "2026-12-01T00:00:00Z"}] * 1000
     msgs = rp_run.run_report(FakeJira(specs), "2026-12", LEAD_ID, Summ(), pr_search=lambda *a: prs)
     monthly = msgs[0]
-    assert "• PR 검색이 상한 1000건에 닿음" in monthly
-    assert "• 검색 결과 상한 1개에 닿음: 빠진 ticket 있을 수 있음" in monthly
-    assert block(monthly, "• 월초 미완료 ticket 9개: done 0 · 업데이트 있음 0 · 업데이트 없음 9", 3) == [
-        "    ◦ 업데이트 없음 상태: To Do 1, In Progress 1",
-        "    ◦ ready-to-done 1, Blocked 1, Design 1, Hold 1, 외 3종",
-        "• PR 검색이 상한 1000건에 닿음",
+    assert "    • PR 검색이 상한 1000건에 닿음" in monthly
+    assert "    • 검색 결과 상한 1개에 닿음: 빠진 ticket 있을 수 있음" in monthly
+    assert block(monthly, "    • 지난달에서 넘어온 ticket 9개", 14) == [
+        "        ◦ 완료 0",
+        "        ◦ 업데이트 있음 0",
+        "        ◦ 업데이트 없음 9",
+        *[f"            ‣ <{SITE}/browse/INNO-{200 + i}|INNO-{200 + i}> -" for i in range(9)],
+        "    • PR 검색이 상한 1000건에 닿음",
+        "    • 이번 달에 만들어진 ticket 12개",
     ]
-    new = block(monthly, "• 이번 달 새 ticket 12개", 3)
-    assert re.search(r", 외 \d+종$", new[1]) and not new[2].startswith("    ◦")  # 하위 줄 두 줄 이내
-    assert "    ◦ 비용 기록 없는 실행 3건은 0 USD로 셈" in monthly
-    # 갈래가 네 개이면 50자를 넘어 뒤 갈래부터 "외 n종"으로 줄임
-    top = [x for x in monthly.splitlines() if x.startswith("    ◦ <") and "USD" in x]
+    new = block(monthly, "    • 이번 달에 만들어진 ticket 12개", 6)
+    assert new[0] == "        ◦ 이번 달 done 1"
+    assert new[1].startswith("        ◦ 진행 중 9: ")
+    assert re.search(r", 외 \d+종$", new[2]) and new[2].startswith("            ‣ ")  # 진행 중 줄은 두 줄 이내
+    assert new[3] == "        ◦ Backlog 1, Deleted 1"
+    assert new[4].startswith("    • 다음 달로 넘어갈 ticket 18개(넘어온 9, 만들어진 9)")
+    assert "        ◦ 비용 기록 없는 실행 3건은 0 USD로 셈" in monthly
+    # 비용 상위 ticket: 갈래는 아래 하위 줄에 적고 50자를 넘지 않으면 한 줄
+    top = [x for x in monthly.splitlines() if x.startswith("        ◦ <") and "USD" in x]
     assert len(top) == 3
-    assert top[0].endswith("4.00 USD: 첫 검수 1 · 외 3종")
+    assert block(monthly, top[0], 1) == ["            ‣ 첫 검수 1, 반려 cycle 재검수 2, 재실행·실패 1, 정리 모드 1"]
     # 팀원 20명 전원이 표에 나옴
     lines = monthly.splitlines()
     table = lines[lines.index("```") + 1 : lines.index("```", lines.index("```") + 1)]
     assert len(table) == 21
-    assert all(disp_width(x) <= 50 for x in table)  # 화면 폭(한글 2칸)으로 셈
+    # 표 행은 50칸 상한에서 뺌: 이름 전체(한글 13자)가 나오고 모든 행의 둘째 칸이 같은 화면 폭에서 시작함
+    assert [x.split(" ")[0] for x in table[1:]] == sorted(f"가나다라마바사아자차카{i:02d}" for i in range(20))
+    assert len({disp_width(x[: x.index("100.0%")]) for x in table[1:]}) == 1
     for msg in msgs:
         assert_line_length(msg)
     assert_shape(monthly, "[2026-12 jira-doc 월간 보고]", "2026-12-01–2026-12-31")
@@ -1333,28 +1428,43 @@ def test_monthly_message(rp_run, sample):
     assert monthly.splitlines()[1:] == [
         "",
         "*1. Kai 할 일*",
-        "• ready-to-done 전환 대기 1건",
-        f"    ◦ {link('INNO-109')} 김담당 · 대기 29영업일",  # 11-20(금) 진입
-        "• 구두 피드백 대상 1명",
-        "    ◦ 김담당: INNO-101 반려 2회",
-        "        ‣ T2 ❌ 2회: 진행 배경을 작성했는가",
-        "• 지난달 피드백 대상 결과: 이담당 개선",
+        "    • ready-to-done 전환 대기 1건",
+        f"        ◦ {link('INNO-109')} 김담당, 대기 29영업일",  # 11-20(금) 진입
+        "    • 구두 피드백 대상 1명(김담당)",  # 후보가 1명이면 이름 줄 없이 바로 적음
+        f"        ◦ {link('INNO-101')} 반려 2회",
+        "        ◦ T2 ❌ 2회: 진행 배경을 작성했는가",
+        "    • 지난달 피드백 대상(이담당) 개선 여부",
+        "        ◦ R3 ❌ 2회 → 이번 달 0회: ✅",
         "",
         "*2. 판정 일치율* (CI agent 검수 결과와 Kai 전환 비교)",
-        "• 이번 달 100.0%(3/3건) · 최근 20건 83.3%(5/6건)",
+        "    • 이번 달 100.0%(3/3건), 최근 20건 83.3%(5/6건)",
         # 60, 120, 180, 360분. INNO-101의 담당자 전환은 뺌
-        "• Kai 확인까지 걸린 시간: 중앙값 2.5시간(4건)",
+        "    • Kai 확인까지 걸린 시간: 중앙값 2.5시간(4건)",
         "",
         "*3. 팀 ticket 진행*",
-        "• 월초 미완료 ticket 10개: done 2 · 업데이트 있음 5 · 업데이트 없음 3",  # 업데이트 7개 - done 전환 2개
-        "    ◦ 업데이트 없음 상태: In Progress 2, ready-to-done 1",
-        "• 이번 달 새 ticket 2개",
-        "    ◦ To Do 1, In Progress 1",
+        "    • 지난달에서 넘어온 ticket 10개",
+        "        ◦ 완료 2",  # 끝 상태가 done인 기존 ticket: INNO-101, 102. 제목은 줄이지 않고 전체를 적음
+        f"            ‣ {link('INNO-101')} 김담당: PoseNet-S 경량화로 엣지 기기 실시간 추론 달성",
+        f"            ‣ {link('INNO-102')} 이담당: 검색 결과 &amp; 정렬 개선",
+        "        ◦ 업데이트 있음 5",
+        f"            ‣ {link('INNO-103')} 박담당: 로그인 실패 버그",
+        f"            ‣ {link('INNO-110')} 이담당",
+        f"            ‣ {link('INNO-111')} 김담당",
+        f"            ‣ {link('INNO-112')} 박담당",
+        f"            ‣ {link('INNO-113')} 이담당",
+        "        ◦ 업데이트 없음 3",
+        f"            ‣ {link('INNO-107')} 박담당",
+        f"            ‣ {link('INNO-108')} 박담당",
+        f"            ‣ {link('INNO-109')} 김담당",
+        "    • 이번 달에 만들어진 ticket 2개",
+        "        ◦ 이번 달 done 0",
+        "        ◦ 진행 중 2: To Do 1, In Progress 1",
+        "    • 다음 달로 넘어갈 ticket 10개(넘어온 8, 만들어진 2)",
         "",
         "*4. 팀 검수 결과*",
-        "• 첫 검수 통과율 33.3%(1/3건) (전월 0.0%)",  # 전월(11월)의 첫 검수 comment는 INNO-106의 보류 1건
-        "• 최대 검수 반복 3회(INNO-101)",
-        "• stop 사유 기록률 50.0%(2/4건)",
+        "    • 첫 검수 통과율 33.3%(1/3건) (전월 0.0%)",  # 전월(11월)의 첫 검수 comment는 INNO-106의 보류 1건
+        f"    • 최대 검수 반복 3회({link('INNO-101')})",
+        "    • stop 사유 기록률 50.0%(2/4건)",
         "",
         "*5. 팀원별 검수 결과*",
         "```",
@@ -1365,12 +1475,15 @@ def test_monthly_message(rp_run, sample):
         "```",
         "",
         "*6. Claude 사용량*",
-        "• API 환산 금액 5.80 USD (전월 3.20 USD, +81%, 사용량 많음)",  # 전월 3.20 USD
-        "• 자동 검수 소요 시간 평균 1740초(600–2700초, 5건)",  # 20, 30, 40, 10, 45분
-        "• 비용 상위 ticket",
-        f"    ◦ {link('INNO-101')} 김담당 3.00 USD: 첫 검수 1 · 반려 cycle 재검수 2",
-        f"    ◦ {link('INNO-102')} 이담당 1.70 USD: 첫 검수 1 · 재실행·실패 1 · 정리 모드 1",
-        f"    ◦ {link('INNO-103')} 박담당 1.10 USD: 재실행·실패 1",
+        "    • API 환산 금액 5.80 USD (전월 3.20 USD, +81%, 사용량 많음)",  # 전월 3.20 USD
+        "    • 자동 검수 소요 시간 평균 1740초(600–2700초, 5건)",  # 20, 30, 40, 10, 45분
+        "    • 비용 상위 ticket",
+        f"        ◦ {link('INNO-101')} 김담당 3.00 USD",
+        "            ‣ 첫 검수 1, 반려 cycle 재검수 2",
+        f"        ◦ {link('INNO-102')} 이담당 1.70 USD",
+        "            ‣ 첫 검수 1, 재실행·실패 1, 정리 모드 1",
+        f"        ◦ {link('INNO-103')} 박담당 1.10 USD",
+        "            ‣ 재실행·실패 1",
         "",
         DEF_LINE,
     ]
@@ -1383,19 +1496,19 @@ def test_quarterly_and_yearly_messages(rp_run, sample):
     assert quarter.splitlines()[1:] == [
         "",
         "*1. 판정 일치율* (CI agent 검수 결과와 Kai 전환 비교)",
-        "• 이번 분기 83.3%(5/6건) · 최근 20건 83.3%(5/6건)",
-        "• 검토 요청 비율 11.1%(1/9건)",
-        "• Kai 확인까지 걸린 시간: 중앙값 2시간(7건)",
+        "    • 이번 분기 83.3%(5/6건), 최근 20건 83.3%(5/6건)",
+        "    • 검토 요청 비율 11.1%(1/9건)",
+        "    • Kai 확인까지 걸린 시간: 중앙값 2시간(7건)",
         "",
         "*2. KR 진행*",
-        "• KR별 하위 Task",
-        "    ◦ INNO-23: done 2개, 달성률 80.0%(4/5개)",
-        "    ◦ INNO-33: done 2개, 달성률 66.7%(4/6개)",
+        "    • KR별 하위 Task",
+        f"        ◦ {link('INNO-23')}: done 2개, 달성률 80.0%(4/5개)",
+        f"        ◦ {link('INNO-33')}: done 2개, 달성률 66.7%(4/6개)",
         "",
         "*3. 팀 검수 결과*",
-        "• ❌ 상위 5개: T2 3, R3 2, R4 2, T4 2, B3 1",  # ❌ 횟수가 같으면 검사 ID 순
-        "• 첫 검수 통과율 16.7%(1/6건)",
-        "• 최대 검수 반복 3회(INNO-101)",
+        "    • ❌ 상위 5개: T2 3, R3 2, R4 2, T4 2, B3 1",  # ❌ 횟수가 같으면 검사 ID 순
+        "    • 첫 검수 통과율 16.7%(1/6건)",
+        f"    • 최대 검수 반복 3회({link('INNO-101')})",
         "",
         "*4. 팀원별 검수 결과*",
         "```",
@@ -1406,12 +1519,15 @@ def test_quarterly_and_yearly_messages(rp_run, sample):
         "```",
         "",
         "*5. Claude 사용량*",
-        "• API 환산 금액 10.70 USD (직전 기록 없음)",  # 전 분기(Q3) 실행 없음. 사용량 많음은 월간에만
-        "• 자동 검수 소요 시간 평균 1473초(360–2700초, 9건)",
-        "• 비용 상위 ticket",
-        f"    ◦ {link('INNO-101')} 김담당 3.00 USD: 첫 검수 1 · 반려 cycle 재검수 2",
-        f"    ◦ {link('INNO-106')} 이담당 2.00 USD: 첫 검수 1 · 반려 cycle 재검수 1",
-        f"    ◦ {link('INNO-102')} 이담당 1.70 USD: 첫 검수 1 · 재실행·실패 1 · 정리 모드 1",
+        "    • API 환산 금액 10.70 USD (직전 기록 없음)",  # 전 분기(Q3) 실행 없음. 사용량 많음은 월간에만
+        "    • 자동 검수 소요 시간 평균 1473초(360–2700초, 9건)",
+        "    • 비용 상위 ticket",
+        f"        ◦ {link('INNO-101')} 김담당 3.00 USD",
+        "            ‣ 첫 검수 1, 반려 cycle 재검수 2",
+        f"        ◦ {link('INNO-106')} 이담당 2.00 USD",
+        "            ‣ 첫 검수 1, 반려 cycle 재검수 1",
+        f"        ◦ {link('INNO-102')} 이담당 1.70 USD",
+        "            ‣ 첫 검수 1, 재실행·실패 1, 정리 모드 1",
         "",
         DEF_LINE,
     ]
@@ -1419,16 +1535,16 @@ def test_quarterly_and_yearly_messages(rp_run, sample):
     assert year.splitlines()[1:] == [
         "",
         "*1. 판정 일치율* (CI agent 검수 결과와 Kai 전환 비교)",
-        "• 연간 83.3%(5/6건)",
-        "    ◦ 분기별: Q1 -, Q2 -, Q3 -, Q4 83.3%(5/6)",
+        "    • 연간 83.3%(5/6건)",
+        "        ◦ 분기별: Q1 -, Q2 -, Q3 -, Q4 83.3%(5/6)",
         "",
         "*2. 팀 검수 결과*",
-        "• 첫 검수 통과율 16.7%(1/6건)",
-        "    ◦ 분기별: Q1 -, Q2 -, Q3 -, Q4 16.7%(1/6)",
-        "• ❌ 상위 3개의 분기별 만족률",
-        "    ◦ T2: Q1 -, Q2 -, Q3 -, Q4 57.1%(4/7)",
-        "    ◦ R3: Q1 -, Q2 -, Q3 -, Q4 0.0%(0/2)",
-        "    ◦ R4: Q1 -, Q2 -, Q3 -, Q4 50.0%(2/4)",
+        "    • 첫 검수 통과율 16.7%(1/6건)",
+        "        ◦ 분기별: Q1 -, Q2 -, Q3 -, Q4 16.7%(1/6)",
+        "    • ❌ 상위 3개의 분기별 만족률",
+        "        ◦ T2: Q1 -, Q2 -, Q3 -, Q4 57.1%(4/7)",
+        "        ◦ R3: Q1 -, Q2 -, Q3 -, Q4 0.0%(0/2)",
+        "        ◦ R4: Q1 -, Q2 -, Q3 -, Q4 50.0%(2/4)",
         "",
         "*3. 팀원별 검수 결과*",
         "```",
@@ -1439,13 +1555,16 @@ def test_quarterly_and_yearly_messages(rp_run, sample):
         "```",
         "",
         "*4. Claude 사용량*",
-        "• API 환산 금액 10.70 USD (직전 기록 없음)",
-        "    ◦ 분기별: Q1 -, Q2 -, Q3 -, Q4 10.70",
-        "• 자동 검수 소요 시간 평균 1473초(360–2700초, 9건)",
-        "• 비용 상위 ticket",
-        f"    ◦ {link('INNO-101')} 김담당 3.00 USD: 첫 검수 1 · 반려 cycle 재검수 2",
-        f"    ◦ {link('INNO-106')} 이담당 2.00 USD: 첫 검수 1 · 반려 cycle 재검수 1",
-        f"    ◦ {link('INNO-102')} 이담당 1.70 USD: 첫 검수 1 · 재실행·실패 1 · 정리 모드 1",
+        "    • API 환산 금액 10.70 USD (직전 기록 없음)",
+        "        ◦ 분기별: Q1 -, Q2 -, Q3 -, Q4 10.70",
+        "    • 자동 검수 소요 시간 평균 1473초(360–2700초, 9건)",
+        "    • 비용 상위 ticket",
+        f"        ◦ {link('INNO-101')} 김담당 3.00 USD",
+        "            ‣ 첫 검수 1, 반려 cycle 재검수 2",
+        f"        ◦ {link('INNO-106')} 이담당 2.00 USD",
+        "            ‣ 첫 검수 1, 반려 cycle 재검수 1",
+        f"        ◦ {link('INNO-102')} 이담당 1.70 USD",
+        "            ‣ 첫 검수 1, 재실행·실패 1, 정리 모드 1",
         "",
         DEF_LINE,
     ]
@@ -1488,7 +1607,7 @@ def test_review_section_prev_month_and_stop_no_target(rp_fetch, rp_message, ja):
 
 
 def test_todo_section_links_candidates_and_check_names(rp_fetch, rp_message, ja):
-    """할 일 절: ready-to-done ticket(대기일 큰 순, site 있음/없음), 후보 줄, 검사 ID 이름, 지난달 후보 결과."""
+    """할 일 절: ready-to-done ticket(대기일 큰 순, site 있음/없음), 후보 줄(2명 이상), 검사 ID 이름, 지난달 개선 여부."""
     rtd, ip = "ready-to-done", "In Progress"
 
     def waiting(day: int) -> dict:
@@ -1522,18 +1641,19 @@ def test_todo_section_links_candidates_and_check_names(rp_fetch, rp_message, ja)
         ]
         assert todo == [
             "*1. Kai 할 일*",
-            "• ready-to-done 전환 대기 3건",
-            f"    ◦ {head('INNO-6')} 김담당 · 대기 13영업일",
-            f"    ◦ {head('INNO-5')} 김담당 · 대기 5영업일",
-            f"    ◦ {head('INNO-30')} 김담당 · 대기 5영업일",
-            "• 구두 피드백 대상 2명",
-            "    ◦ 박담당",  # 조건 A가 없으면 이름만 적음
-            "        ‣ T2 ❌ 2회: 진행 배경을 작성했는가",
-            "    ◦ 이담당",
-            "        ‣ R4 ❌ 2회: stop 사유를 comment로 남겼는가",
-            "        ‣ T6 ❌ 2회: 진행 중 결과와 판단을 comment로 남겼는가",
-            "        ‣ T8 ❌ 2회: 미달성·초과 달성 항목에 사유가 있는가",
-            "• 지난달 피드백 대상 결과: 김담당 판단 불가",  # 12월 검수 comment가 없음
+            "    • ready-to-done 전환 대기 3건",
+            f"        ◦ {head('INNO-6')} 김담당, 대기 13영업일",
+            f"        ◦ {head('INNO-5')} 김담당, 대기 5영업일",
+            f"        ◦ {head('INNO-30')} 김담당, 대기 5영업일",
+            "    • 구두 피드백 대상 2명(박담당, 이담당)",
+            "        ◦ 박담당",  # 조건 A가 없으면 이름만 적음
+            "            ‣ T2 ❌ 2회: 진행 배경을 작성했는가",
+            "        ◦ 이담당",
+            "            ‣ R4 ❌ 2회: stop 사유를 comment로 남겼는가",
+            "            ‣ T6 ❌ 2회: 진행 중 결과와 판단을 comment로 남겼는가",
+            "            ‣ T8 ❌ 2회: 미달성·초과 달성 항목에 사유가 있는가",
+            "    • 지난달 피드백 대상(김담당) 개선 여부",
+            "        ◦ T2 ❌ 2회 → -(이번 달 검수 없음)",  # 12월 검수 comment가 없음
         ]
 
 
@@ -1591,15 +1711,15 @@ def test_quarterly_and_yearly_compare_previous_period(rp_fetch, rp_message):
     runs = [run("2025-06-01T10:00", 1, 1.0), run("2026-09-01T10:00", 2, 2.0), run("2026-12-01T10:00", 3, 3.0)]
     r = rp_message.Report(load(rp_fetch, {"INNO-1": ticket(runs=runs)}), "2026-12", LEAD_ID)
     quarter, year = r.quarterly_message(), r.yearly_message()
-    assert "• API 환산 금액 3.00 USD (전 분기 2.00 USD, +50%)" in quarter.splitlines()
+    assert "    • API 환산 금액 3.00 USD (전 분기 2.00 USD, +50%)" in quarter.splitlines()
     assert block(year, "*4. Claude 사용량*", 2) == [
-        "• API 환산 금액 5.00 USD (전년 1.00 USD, +400%)",
-        "    ◦ 분기별: Q1 -, Q2 -, Q3 2.00, Q4 3.00",
+        "    • API 환산 금액 5.00 USD (전년 1.00 USD, +400%)",
+        "        ◦ 분기별: Q1 -, Q2 -, Q3 2.00, Q4 3.00",
     ]
 
 
 def test_top_ticket_lines(rp_period, rp_fetch, rp_text):
-    """비용 상위 ticket: 비용 합 순, 같은 비용이면 키 순, 0회 갈래 뺌, 한 줄, 링크(site 있음/없음), 50자 넘으면 외 n종."""
+    """비용 상위 ticket: 비용 합 순, 같은 비용이면 키 순, 0회 갈래 뺌, 링크(site 있음/없음), 갈래는 하위 줄에 적고 50자를 넘으면 감쌈."""
     sp = month(rp_period, "2026-12")
     tickets = load(
         rp_fetch,
@@ -1617,27 +1737,29 @@ def test_top_ticket_lines(rp_period, rp_fetch, rp_text):
     )
     assert rp_text.top_ticket_lines(tickets, sp, SITE) == [
         "• 비용 상위 ticket",
-        f"    ◦ {link('INNO-10')} 김담당 1.00 USD: 첫 검수 1 · 반려 cycle 재검수 1",
-        f"    ◦ {link('INNO-9')} - 0.50 USD: 첫 검수 1",
-        f"    ◦ {link('INNO-11')} 이담당 0.50 USD: 첫 검수 1",
+        f"    ◦ {link('INNO-10')} 김담당 1.00 USD",
+        "        ‣ 첫 검수 1, 반려 cycle 재검수 1",
+        f"    ◦ {link('INNO-9')} - 0.50 USD",
+        "        ‣ 첫 검수 1",
+        f"    ◦ {link('INNO-11')} 이담당 0.50 USD",
+        "        ‣ 첫 검수 1",
     ]
     assert rp_text.top_ticket_lines(tickets, sp)[1:2] == [
-        "    ◦ INNO-10 김담당 1.00 USD: 첫 검수 1 · 반려 cycle 재검수 1"
-    ]
-    three = [
-        run("2026-12-01T10:00", 1, 0.3, verdict="failed"),
-        run("2026-12-01T10:05", 1, 0.3),
-        run("2026-12-02T10:00", None, 0.3, mode="digest", verdict="digest"),
-    ]
-    four = [*three, run("2026-12-03T10:00", 2, 0.3), run("2026-12-04T10:00", 3, 0.3)]
-    tickets = load(rp_fetch, {"INNO-1": ticket(runs=three), "INNO-2": ticket(runs=four)})
-    lines = rp_text.top_ticket_lines(tickets, sp, SITE)
-    assert lines[1:] == [  # 갈래가 네 개이면 50자를 넘어 뒤 갈래부터 줄임
-        f"    ◦ {link('INNO-2')} - 1.50 USD: 첫 검수 1 · 반려 cycle 재검수 2 · 외 2종",
-        f"    ◦ {link('INNO-1')} - 0.90 USD: 첫 검수 1 · 재실행·실패 1 · 정리 모드 1",
+        "    ◦ INNO-10 김담당 1.00 USD"
+    ]  # site가 없으면 링크 없이 키만
+    # 갈래 줄이 50자를 넘으면 "외 n종"으로 줄이지 않고 다음 하위 줄로 감쌈(갈래마다 1000회)
+    many = [run(f"2026-12-01T09:{i % 60:02d}", None, 0.001) for i in range(1000)]  # 첫 검수(requestNo 없음)
+    many += [run(f"2026-12-01T10:{i % 60:02d}", 2 + i, 0.001) for i in range(1000)]  # 반려 cycle 재검수
+    many += [run(f"2026-12-02T10:{i % 60:02d}", 1, 0.001, verdict="failed") for i in range(1000)]  # 재실행·실패
+    many += [run(f"2026-12-03T10:{i % 60:02d}", None, 0.001, mode="digest", verdict="digest") for i in range(1000)]
+    lines = rp_text.top_ticket_lines(load(rp_fetch, {"INNO-1": ticket(runs=many)}), sp, SITE)
+    assert lines[1:] == [
+        f"    ◦ {link('INNO-1')} - 4.00 USD",
+        "        ‣ 첫 검수 1000, 반려 cycle 재검수 1000, 재실행·실패 1000",
+        "        ‣ 정리 모드 1000",
     ]
     assert_line_length("\n".join(lines))
-    assert rp_text.top_ticket_lines(tickets, month(rp_period, "2026-11"), SITE) == ["• 비용 상위 ticket: -"]
+    assert rp_text.top_ticket_lines(tickets, month(rp_period, "2026-10"), SITE) == ["• 비용 상위 ticket: -"]
 
 
 def test_summary_extra_has_team_totals_only(rp_run, sample):
@@ -1704,7 +1826,7 @@ def test_lead_name_in_section_titles_from_env(rp_run, sample, monkeypatch):
     unset = rp_run.run_report(FakeJira(sample, SUBTASKS), "2026-12", LEAD_ID, Summ())
     assert blank == unset
     assert "*1. 팀장 할 일*" in unset[0].splitlines()
-    assert "• 팀장 확인까지 걸린 시간: 중앙값 2.5시간(4건)" in unset[0].splitlines()
+    assert "    • 팀장 확인까지 걸린 시간: 중앙값 2.5시간(4건)" in unset[0].splitlines()
     assert_shape(
         blank[0],
         "[2026-12 jira-doc 월간 보고]",
@@ -1743,17 +1865,17 @@ def test_assemble_note_moves_below_title_when_long(rp_fetch, rp_message):
     r = rp_message.Report([], "2026-12", LEAD_ID)
     sp = r.cur
     short = r.assemble("[t]", sp, [("판정 일치율", "(설명)", ["• x"])]).splitlines()
-    assert short[2:4] == ["*1. 판정 일치율* (설명)", "• x"]
+    assert short[2:4] == ["*1. 판정 일치율* (설명)", "    • x"]
     note = "(" + "가" * 40 + ")"
     long = r.assemble("[t]", sp, [("판정 일치율", note, ["• x"])]).splitlines()
-    assert long[2:5] == ["*1. 판정 일치율*", f"• {note}", "• x"]
+    assert long[2:5] == ["*1. 판정 일치율*", f"    • {note}", "    • x"]
 
 
 def test_agreement_lines_split_when_long(rp_fetch, rp_message):
     """기간 값과 최근 20건 값이 한 줄에 50자를 넘으면 두 줄로 나눔."""
     r = rp_message.Report([], "2026-12", LEAD_ID)
     small = {"match": 20, "judged": 21, "recent_match": 19, "recent_n": 20}
-    assert r.agreement_lines("이번 달", small) == ["• 이번 달 95.2%(20/21건) · 최근 20건 95.0%(19/20건)"]
+    assert r.agreement_lines("이번 달", small) == ["• 이번 달 95.2%(20/21건), 최근 20건 95.0%(19/20건)"]
     big = {"match": 10000, "judged": 10000, "recent_match": 10000, "recent_n": 10000}
     assert r.agreement_lines("이번 달", big) == [
         "• 이번 달 100.0%(10000/10000건)",
@@ -1762,38 +1884,85 @@ def test_agreement_lines_split_when_long(rp_fetch, rp_message):
 
 
 def test_progress_section_wraps_long_counts(rp_model, rp_message, monkeypatch):
-    """월초 미완료 줄이 50자를 넘으면 값을 " · "로 이어 감싸고 이어지는 줄은 ◦로 한 단계 들여 씀."""
-    ov = rp_model.Overview(existing=1234, updated=800, updated_done=234, idle=rp_model.Counter({"To Do": 434}))
+    """큰 수여도 묶음 머리 줄은 "완료 n" 꼴로 수만 적고, "다음 달로 넘어갈 ticket" 줄은 50자를 넘으면 값을 ", "로
+    이어 감싸 이어지는 줄을 한 단계 더 들여 쓴다. 닫는 괄호도 50자 안에 넣는다. ticket 목록은 Overview에 없으면 적지 않는다."""
+    ov = rp_model.Overview(
+        existing=2000000,
+        existing_done=1000,
+        existing_closed=rp_model.Counter({"Backlog": 5, "Deleted": 1}),
+        updated_open=10000000,
+        idle=rp_model.Counter({"To Do": 999000000}),
+        new=rp_model.Counter({"To Do": 4}),
+        new_done=0,
+        new_open=rp_model.Counter({"To Do": 4}),
+        reopened=3,
+    )
     monkeypatch.setattr(rp_message, "ticket_overview", lambda *a: ov)
     r = rp_message.Report([], "2026-12", LEAD_ID)
-    assert r.progress_section(r.cur)[2][:4] == [
-        "• 월초 미완료 ticket 1234개: done 234 · 업데이트 있음 566",
-        "    ◦ 업데이트 없음 434",
-        "    ◦ 업데이트 없음 상태: To Do 434",
-        "• 이번 달 새 ticket 0개",
+    assert r.progress_section(r.cur)[2] == [
+        "• 지난달에서 넘어온 ticket 2000000개",
+        "    ◦ 완료 1000",
+        "    ◦ 업데이트 있음 10000000",
+        "    ◦ 업데이트 없음 999000000",
+        "    ◦ Backlog·Deleted 6",
+        "• 이번 달에 만들어진 ticket 4개",
+        "    ◦ 이번 달 done 0",
+        "    ◦ 진행 중 4: To Do 4",
+        "• 다음 달로 넘어갈 ticket 1009000007개(넘어온 1009000000",
+        "    ◦ 만들어진 4, 다시 열린 3)",
     ]
 
 
 def test_todo_section_wraps_rejections_cuts_check_names_and_wraps_follow(rp_fetch, rp_message, ja, monkeypatch):
-    """구두 피드백 후보: 조건 A ticket이 여러 개이면 감쌈, 검사 이름이 50자를 넘으면 "…"로 줄임. 지난달 결과도 감쌈."""
+    """구두 피드백 후보: 조건 A ticket이 여러 개이면 "외 n개"로 줄임, 검사 이름은 50자를 넘어도 전체를 적음.
+
+    머리 줄 이름 목록이 50자를 넘으면 뒤 이름을 "외 n명"으로 줄이고 사람별 줄은 모두 적음. 지난달 개선 여부 항목이
+    50자를 넘으면 감쌈. 후보가 0명이면 "구두 피드백 대상 0명"만 적음.
+    """
     log = [
         change("2026-12-01T10:00", "ready-to-done", "In Progress"),
         change("2026-12-02T10:00", "ready-to-done", "In Progress"),
     ]
     specs = {f"INNO-{i}": ticket(who=KIM, changelog=log) for i in (101, 102, 103, 104)}
     r = rp_message.Report(load(rp_fetch, specs), "2026-12", LEAD_ID)
-    follow = {f"a{i}": (f"담당자{i:02d}", "개선") for i in range(8)}
+    follow = [
+        (
+            "담당자00",
+            [
+                ("T2 ❌ 2회", "이번 달 0회: ✅"),
+                ("INNO-120 반려 2회, INNO-121 반려 3회", "이번 달 반려 2회 이상 ticket 없음: ✅"),
+            ],
+        )
+    ]
     todo = r.todo_section(r.cur, follow)[2]
-    assert todo[0:1] == ["• ready-to-done 전환 대기 0건"]
-    assert todo[1:4] == [  # 반려 ticket 줄은 한 줄이고 50자를 넘으면 뒤 ticket을 "외 n개"로 줄임
-        "• 구두 피드백 대상 1명",
-        "    ◦ 김담당: INNO-101 반려 2회, INNO-102 반려 2회, 외 2개",
-        "• 지난달 피드백 대상 결과: 담당자00 개선, 담당자01 개선, 담당자02 개선",
+    assert todo == [
+        "• ready-to-done 전환 대기 0건",
+        "• 구두 피드백 대상 1명(김담당)",
+        "    ◦ INNO-101 반려 2회, INNO-102 반려 2회, 외 2개",  # 반려 ticket 줄은 한 줄이고 50자를 넘으면 "외 n개"
+        "• 지난달 피드백 대상(담당자00) 개선 여부",
+        "    ◦ T2 ❌ 2회 → 이번 달 0회: ✅",
+        "    ◦ INNO-120 반려 2회, INNO-121 반려 3회",  # 항목이 50자를 넘으면 감싸고 이어지는 줄은 한 단계 더 들여 씀
+        "        ‣ → 이번 달 반려 2회 이상 ticket 없음: ✅",
     ]
-    assert todo[4:] == [
-        "    ◦ 담당자03 개선, 담당자04 개선, 담당자05 개선, 담당자06 개선, 담당자07 개선",
+    # 이름 목록이 50자를 넘으면 한 줄에 적고 뒤 이름을 "외 n명"으로 줄임. 닫는 괄호까지 50자 이내
+    names = [f"담당자{i:02d}" for i in range(9)]
+    people = [{"accountId": f"acc-{i}", "displayName": n, "accountType": "atlassian"} for i, n in enumerate(names)]
+    many = {f"INNO-{i}": ticket(who=who, changelog=log) for i, who in enumerate(people, 1)}
+    r = rp_message.Report(load(rp_fetch, many), "2026-12", LEAD_ID)
+    lines = r.todo_section(r.cur, [])[2]
+    assert (
+        lines[1:4]
+        == [
+            "• 구두 피드백 대상 9명(담당자00, 담당자01, 담당자02, 담당자03, 외 5명)",  # 닫는 괄호까지 46자(담당자04까지 적으면 53자)
+            "    ◦ 담당자00: INNO-1 반려 2회",
+            "    ◦ 담당자01: INNO-2 반려 2회",
+        ]
+    )
+    assert [x for x in lines if x.startswith("    ◦ 담당자")] == [
+        f"    ◦ {n}: INNO-{i} 반려 2회" for i, n in enumerate(names, 1)
     ]
-    # 검사 이름이 50자를 넘으면 앞부분과 "…"만 적음
+    assert_line_length("\n".join(lines))
+    # 검사 이름이 50자를 넘어도 줄이거나 감싸지 않고 전체를 적음(50자 상한에서 뺀 줄)
     monkeypatch.setitem(rp_message.CHECK_NAMES, "T2", "가" * 60)
     monkeypatch.setitem(rp_message.CHECK_NAMES, "T4", "")
     fails = {
@@ -1801,10 +1970,254 @@ def test_todo_section_wraps_rejections_cuts_check_names_and_wraps_follow(rp_fetc
         for i in (1, 2)
     }
     r = rp_message.Report(load(rp_fetch, fails), "2026-12", LEAD_ID)
-    assert r.todo_section(r.cur, {})[2][1:] == [
-        "• 구두 피드백 대상 1명",
-        "    ◦ 이담당",
-        "        ‣ T2 ❌ 2회: " + "가" * 40 + "…",
-        "        ‣ T4 ❌ 2회",
-        "• 지난달 피드백 대상 결과: 없음",
+    assert r.todo_section(r.cur, [])[2][1:] == [
+        "• 구두 피드백 대상 1명(이담당)",
+        "    ◦ T2 ❌ 2회: " + "가" * 60,
+        "    ◦ T4 ❌ 2회",
+        "• 지난달 피드백 대상 없음",
     ]
+    empty = rp_message.Report([], "2026-12", LEAD_ID)
+    assert empty.todo_section(empty.cur, [])[2][1:] == [
+        "• 구두 피드백 대상 0명",
+        "• 지난달 피드백 대상 없음",
+    ]
+
+
+def progress_specs() -> dict[str, dict]:
+    """2026-12 팀 ticket 진행의 경계 경우 모음. 기대 값은 test_progress_end_state_and_carry에 있다."""
+    old = "2026-11-01T09:00"
+    return {
+        "E1": ticket(created=old, status="Done", changelog=[change("2026-12-05T10:00", "In Progress", "Done")]),
+        "E2": ticket(created=old, status="In Progress", comments=[human("2026-12-03T10:00")]),
+        "E3": ticket(created=old, status="To Do"),
+        "E4": ticket(created=old, status="Backlog", changelog=[change("2026-12-10T10:00", "In Progress", "Backlog")]),
+        "E5": ticket(  # 12월에 done 뒤 다시 진행: 전환 이력으로는 done 전환이고 끝 상태는 In Progress
+            created=old,
+            status="In Progress",
+            changelog=[
+                change("2026-12-05T10:00", "In Progress", "Done"),
+                change("2026-12-20T10:00", "Done", "In Progress"),
+            ],
+        ),
+        "E6": ticket(  # 월초에 진행 상태였다가 12월에 Deleted: 기존 ticket이고 끝 상태는 Deleted
+            created=old, status="Deleted", changelog=[change("2026-12-12T10:00", "In Progress", "Deleted")]
+        ),
+        "E7": ticket(status="In Progress"),  # 만든 시각이 없는 진행 상태 ticket: 기존 ticket으로 센다
+        "N1": ticket(
+            created="2026-12-03T09:00",
+            status="Done",
+            changelog=[change("2026-12-04T10:00", "In Progress", "Done")],
+        ),
+        "N2": ticket(created="2026-12-04T09:00", status="In Progress"),
+        "N3": ticket(
+            created="2026-12-05T09:00",
+            status="Backlog",
+            changelog=[change("2026-12-06T10:00", "To Do", "Backlog")],
+        ),
+        "N4": ticket(  # 지금 상태는 done이지만 done 전환은 2027-01(대상 기간 뒤)
+            created="2026-12-06T09:00",
+            status="Done",
+            changelog=[change("2027-01-05T10:00", "In Progress", "Done")],
+        ),
+        "R1": ticket(  # 월초에 Backlog였다가 12월에 다시 진행: 기존 ticket이 아니고 새 ticket도 아님
+            created="2026-10-01T09:00",
+            status="In Progress",
+            changelog=[
+                change("2026-10-20T10:00", "In Progress", "Backlog"),
+                change("2026-12-15T10:00", "Backlog", "In Progress"),
+            ],
+        ),
+        "D1": ticket(
+            created="2026-10-01T09:00", status="Done", changelog=[change("2026-10-20T10:00", "In Progress", "Done")]
+        ),
+        "F1": ticket(created="2027-01-02T09:00", status="To Do"),  # 대상 기간 뒤에 만듦
+    }
+
+
+def test_progress_end_state_and_carry(rp_period, rp_fetch, rp_metrics, rp_message, rp_time):
+    """팀 ticket 진행의 상태는 대상 기간 끝 기준이고, 다음 달로 넘어갈 ticket 수는 다음 달 기존 ticket 수와 같음."""
+    tickets = load(rp_fetch, progress_specs())
+    sp = month(rp_period, "2026-12")
+    ov = rp_metrics.ticket_overview(tickets, sp, sp[0])
+    # E5는 done 전환이 있지만 끝 상태는 done이 아님
+    assert (ov.existing, ov.existing_done, ov.updated_done) == (7, 1, 2)
+    # 업데이트 없는 ticket: E3(To Do), E7(만든 시각 없음). 끝 상태가 Backlog, Deleted인 ticket: E4, E6
+    assert (ov.updated_open, ov.idle_total, dict(ov.existing_closed)) == (2, 2, {"Backlog": 1, "Deleted": 1})
+    assert (ov.new_total, ov.new_done, dict(ov.new_open), dict(ov.new_closed)) == (
+        4,
+        1,
+        {"In Progress": 2},
+        {"Backlog": 1},
+    )
+    assert dict(ov.new) == {"done": 1, "In Progress": 2, "Backlog": 1}  # N4는 끝 상태 In Progress(지금 상태는 done)
+    assert ov.reopened == 1
+    # 넘어온 + 만들어진 + 다시 열린 - done - Backlog/Deleted = 다음 달로 넘어갈 ticket
+    done, closed = ov.existing_done + ov.new_done, sum(ov.existing_closed.values()) + sum(ov.new_closed.values())
+    assert ov.existing + ov.new_total + ov.reopened - done - closed == ov.carry == 7
+    # 다음 달 보고의 기존 ticket과 같음
+    nxt = month(rp_period, "2027-01")
+    assert rp_metrics.ticket_overview(tickets, nxt, nxt[0]).existing == ov.carry
+    r = rp_message.Report(tickets, "2026-12", LEAD_ID)
+    assert r.progress_section(r.cur)[2] == [
+        "• 지난달에서 넘어온 ticket 7개",
+        "    ◦ 완료 1",
+        "        ‣ E1 -",
+        "    ◦ 업데이트 있음 2",
+        "        ‣ E2 -",
+        "        ‣ E5 -",
+        "    ◦ 업데이트 없음 2",
+        "        ‣ E3 -",
+        "        ‣ E7 -",
+        "    ◦ Backlog·Deleted 2",
+        "        ‣ E4 -",
+        "        ‣ E6 -",
+        "• 이번 달에 만들어진 ticket 4개",
+        "    ◦ 이번 달 done 1",
+        "    ◦ 진행 중 2: In Progress 2",
+        "    ◦ Backlog 1",
+        "• 다음 달로 넘어갈 ticket 7개(넘어온 4, 만들어진 2, 다시 열린 1)",
+    ]
+    # 다시 열린 ticket이 없으면 값은 "넘어온 + 만들어진 - done - Backlog" 그대로
+    plain = load(rp_fetch, {k: v for k, v in progress_specs().items() if k != "R1"})
+    r = rp_message.Report(plain, "2026-12", LEAD_ID)
+    assert r.progress_section(r.cur)[2][-1] == "• 다음 달로 넘어갈 ticket 6개(넘어온 4, 만들어진 2)"
+    assert rp_metrics.ticket_overview(plain, nxt, nxt[0]).existing == 6
+
+
+def test_progress_section_does_not_depend_on_run_time(rp_fetch, rp_message, rp_time):
+    """실행 시각(now)이 달라도 팀 ticket 진행의 값은 같음(상태는 대상 기간 끝 기준)."""
+    tickets = load(rp_fetch, progress_specs())
+    dt = rp_message.dt
+    early = rp_message.Report(tickets, "2026-12", LEAD_ID, now=dt.datetime(2026, 12, 10, 12, tzinfo=rp_time.KST))
+    late = rp_message.Report(tickets, "2026-12", LEAD_ID, now=dt.datetime(2027, 3, 1, 9, tzinfo=rp_time.KST))
+    assert early.progress_section(early.cur) == late.progress_section(late.cur)
+
+
+def test_indentation_and_separators(rp_run, sample):
+    """절 제목 아래 줄은 SLACK_INDENT 한 단계 더 들여 쓰고, code block과 빈 줄, 제목 줄, 끝 줄은 들여 쓰지 않음.
+
+    메시지에 " · " 구분자가 없음.
+    """
+    for msg in report(rp_run, sample):
+        lines = msg.splitlines()
+        in_code = False
+        for line in lines:
+            if line == "```":
+                in_code = not in_code
+            elif in_code or not line or line.startswith(("*", "지표 정의")):
+                assert not line.startswith(" "), line
+            else:
+                assert line.startswith("    ") and line[4] in "•◦‣ ", line
+        assert " · " not in msg
+
+
+def test_capped_paren(rp_text):
+    """한 줄에 다 들어가면 그대로, 50자를 넘으면 뒤 값부터 "외 n명"으로 줄이고 닫는 괄호까지 50자 이내."""
+    assert rp_text._capped_paren("대상 3명(", ["가", "나", "다"]) == "대상 3명(가, 나, 다)"
+    names = [f"담당자{i:02d}" for i in range(9)]
+    line = rp_text._capped_paren("구두 피드백 대상 9명(", names)
+    assert line == "구두 피드백 대상 9명(담당자00, 담당자01, 담당자02, 담당자03, 외 5명)"
+    assert len(line) == 46
+    # 값 하나만 들어가는 경우
+    assert rp_text._capped_paren("가" * 30 + "(", ["나" * 10, "다" * 10]) == "가" * 30 + "(" + "나" * 10 + ", 외 1명)"
+    # 첫 값만 적어도 50자를 넘으면 첫 값은 줄이지 않고 적고 나머지만 "외 n명"으로 줄임(이름이 사라지지 않게)
+    assert rp_text._capped_paren("가" * 40 + "(", ["나" * 10, "다" * 10]) == "가" * 40 + "(" + "나" * 10 + ", 외 1명)"
+    assert rp_text._capped_paren("가" * 40 + "(", ["나" * 30]) == "가" * 40 + "(" + "나" * 30 + ")"
+
+
+def test_ticket_list_lines(rp_fetch, rp_text):
+    """넘어온 ticket 목록: 키 순(짧은 키 먼저), 담당자 없으면 "-", 긴 제목은 자르지 않고 한 줄, 제목의 &, <, > 바꿈."""
+    long = "가" * 80
+    specs = {
+        "INNO-10": ticket(who=KIM, title=long),
+        "INNO-9": ticket(title="제목 & <b> 확인"),  # 담당자 없음
+        "INNO-100": ticket(who=LEE),  # 제목 없음
+    }
+    tickets = load(rp_fetch, specs)
+    lines = rp_text.ticket_list_lines(tickets, SITE)
+    assert lines == [
+        f"        ‣ {link('INNO-9')} -: 제목 &amp; &lt;b&gt; 확인",
+        f"        ‣ {link('INNO-10')} 김담당: {long}",
+        f"        ‣ {link('INNO-100')} 이담당",
+    ]
+    assert len(visible(lines[1])) > 50 and is_free_line(lines[1])  # 50자를 넘어도 줄이거나 감싸지 않음
+    assert rp_text.ticket_list_lines(tickets, "") == [  # site가 비면 키만 적음
+        "        ‣ INNO-9 -: 제목 &amp; &lt;b&gt; 확인",
+        f"        ‣ INNO-10 김담당: {long}",
+        "        ‣ INNO-100 이담당",
+    ]
+    assert rp_text.ticket_list_lines([], SITE) == []
+
+
+def test_progress_section_omits_empty_closed_group_only(rp_period, rp_fetch, rp_message):
+    """Backlog·Deleted 묶음은 0개이면 묶음째 생략하고, 완료·업데이트 있음·업데이트 없음은 0개여도 머리 줄을 적음."""
+    tickets = load(rp_fetch, {"INNO-1": ticket(created="2026-10-01T09:00", status="To Do", title="할 일")})
+    lines = rp_message.Report(tickets, "2026-12", LEAD_ID).progress_section(month(rp_period, "2026-12"))[2]
+    assert lines[:6] == [
+        "• 지난달에서 넘어온 ticket 1개",
+        "    ◦ 완료 0",
+        "    ◦ 업데이트 있음 0",
+        "    ◦ 업데이트 없음 1",
+        "        ‣ INNO-1 -: 할 일",
+        "• 이번 달에 만들어진 ticket 0개",
+    ]
+    assert not any("Backlog·Deleted" in x for x in lines)
+
+
+def test_all_ticket_keys_in_messages_are_links(rp_run, sample):
+    """site가 있으면 월간, 분기, 연간 메시지에 링크가 아닌 ticket 키(INNO-숫자)가 없음."""
+    for msg in report(rp_run, sample):
+        assert re.findall(r"INNO-\d+", re.sub(r"<[^>]*>", "", msg)) == []
+        assert "<" + SITE + "/browse/INNO-" in msg
+
+
+def test_followup_links_ticket_keys(rp_period, rp_fetch, rp_metrics, ja):
+    """지난달 반려 ticket과 "이번 달 {키} 반려 n회"의 키가 링크이고, 줄이기("외 n개")는 링크 문법을 뺀 길이로 판단함."""
+    e = {**KIM, "accountId": "acc-e", "displayName": "담당e"}
+    nov = [change(f"2026-11-0{n}T10:00", "ready-to-done", "In Progress") for n in (2, 3)]
+    dec = [change(f"2026-12-{n:02d}T10:00", "ready-to-done", "In Progress") for n in (9, 10, 11)]
+    specs = {
+        "INNO-1": ticket(who=e, changelog=nov),
+        "INNO-2": ticket(who=e, comments=[review(ja, "2026-12-03T10:00", "pass", checks(T1="pass"))]),
+        "INNO-3": ticket(who=e, changelog=dec),
+    }
+    tickets = load(rp_fetch, specs)
+    cur, prev = month(rp_period, "2026-12"), month(rp_period, "2026-11")
+    cands = rp_metrics.candidates(tickets, prev)
+    assert rp_metrics.followup(cands, tickets, cur, SITE) == [
+        ("담당e", [(f"{link('INNO-1')} 반려 2회", f"이번 달 {link('INNO-3')} 반려 3회: ❌")])
+    ]
+    assert rp_metrics.followup(cands, tickets, cur) == [("담당e", [("INNO-1 반려 2회", "이번 달 INNO-3 반려 3회: ❌")])]
+    many = {f"INNO-{i}": ticket(who=e, changelog=nov) for i in (101, 102, 103, 104)}
+    many |= {"INNO-2": specs["INNO-2"]}
+    tickets = load(rp_fetch, many)
+    left = rp_metrics.followup(rp_metrics.candidates(tickets, prev), tickets, cur, SITE)[0][1][0][0]
+    assert left == f"{link('INNO-101')} 반려 2회, {link('INNO-102')} 반려 2회, 외 2개"
+    assert len(visible(left)) <= 50
+
+
+def test_long_names_outside_table_are_not_cut(rp_period, rp_fetch, rp_message, rp_text):
+    """표 밖 담당자 이름(공백 포함 41자)도 줄이지 않음. 대기 줄, 비용 상위 줄, 후보 줄, 넘어온 ticket 목록 줄에 전체를 적음.
+
+    이름 때문에 50자를 넘는 줄은 assert_line_length에 names를 넘길 때만 상한에서 빠지고, 안 넘기면 걸림.
+    """
+    name = "Alexander Hamilton Smith the Third Esquire"
+    who = {"accountId": "acc-long", "displayName": name, "accountType": "atlassian"}
+    rtd, ip = "ready-to-done", "In Progress"
+    log = [change(f"2026-12-0{d}T10:00", a, b) for d, (a, b) in enumerate([(ip, rtd), (rtd, ip)] * 2 + [(ip, rtd)], 1)]
+    tickets = load(rp_fetch, {"INNO-1": ticket(who=who, status=rtd, changelog=log, runs=[run("2026-12-03T10:00")])})
+    sp = month(rp_period, "2026-12")
+    report_ = rp_message.Report(tickets, "2026-12", LEAD_ID, site=SITE)
+    todo = report_.todo_section(sp, [])[2]
+    cost = rp_text.top_ticket_lines(tickets, sp, SITE)
+    progress = report_.progress_section(sp)[2]
+    lines = [*todo, *cost, *progress]
+    assert re.search(re.escape(f"{link('INNO-1')} {name}, 대기 ") + r"\d+영업일", "\n".join(todo))
+    assert f"    ◦ {link('INNO-1')} {name} 1.00 USD" in cost
+    assert f"        ‣ {link('INNO-1')} {name}" in progress  # 공백이 있는 긴 이름의 목록 줄
+    assert any(x == f"• 구두 피드백 대상 1명({name})" for x in todo)
+    assert "…" not in "\n".join(lines)
+    assert is_free_line(f"            ‣ {link('INNO-1')} {name}: 제목")
+    with pytest.raises(AssertionError):
+        assert_line_length("\n".join([*todo, *cost]))  # 이름을 빼지 않으면 50자 초과 줄이 걸림
+    assert_line_length("\n".join(lines), names=[name])
