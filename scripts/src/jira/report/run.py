@@ -25,12 +25,13 @@ def run_report(
     """정기 보고 메시지를 계산해 묶음별 Slack 메시지를 만들고 Summary 탭에 팀 합계를 남긴다.
 
     읽는 기간은 전월 첫날부터이고, 분기 묶음이 붙는 달(3, 6, 9, 12월)은 전 분기 첫날부터, 연간 묶음이 붙는 달(12월)은
-    전년 1월 1일부터다. 분기, 연간 묶음의 Claude 활용 요약 절이 직전 기간(전 분기, 전년)의 사용량을 읽기 때문이다.
+    전년 1월 1일부터다. 분기, 연간 묶음의 Claude 사용량 절이 직전 기간(전 분기, 전년)의 사용량을 읽기 때문이다.
     프로젝트 키는 환경 변수 JIRA_PROJECT_KEY, GitHub organization은 GH_ORG에서 읽는다.
     업데이트 판정은 월간 묶음에서만 쓰므로 sub-task와 PR은 대상 달에 만들어진 것만 한 번씩 검색한다.
     PR 검색 결과가 PR_LIMIT건에 닿으면 월간 메시지에 그 사실을 적는다.
     PR 검색 기간은 build_jql처럼 하루 앞선 날부터이고, 기간 판정은 시각으로 다시 한다.
     메시지의 팀장 이름은 lead_name()으로 환경 변수 JIRA_LEAD_NAME에서 읽고, 비어 있으면 "팀장"을 적는다.
+    ticket 키의 링크는 j.site_url()로 만든다. 사이트 주소가 비면 링크 없이 키만 적는다.
 
     Args:
         j: Jira 읽기 객체(scripts/src/jira/client.py의 Jira).
@@ -63,6 +64,7 @@ def run_report(
         pr_ok=prs is not None,
         pr_capped=prs is not None and len(prs) >= PR_LIMIT,
         lead_name=lead_name(),
+        site=j.site_url(),
     )
     summ.extra += report.summary_lines()
     return report.messages()

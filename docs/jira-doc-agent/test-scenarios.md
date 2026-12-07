@@ -592,15 +592,17 @@ CM-1–CM-3은 같은 ticket에서 차례로 실행한다.
 ### AL-8 정기 보고 메시지
 
 - 의도: 묶음마다 팀장 채널로 메시지 하나를 보낸다(`docs/jira-doc-agent/alerts.md`의 "정기 보고 메시지" 절).
-  - 메시지마다 40줄 이내, 줄마다 50자 이내다.
+  - 줄마다 50자 이내다.
+  - 팀원별 검수 결과 표에 대상 담당자가 모두 나온다(`alerts.md`의 "표기" 절, `member_rows`).
   - 시험 ticket은 집계에서 뺀다.
-- 코드: 월간은 매달, 분기는 3·6·9·12월, 연간은 12월에 붙는다(`scripts/src/jira/report/message.py:374-378`).
+- 코드: 월간은 매달, 분기는 3·6·9·12월, 연간은 12월에 붙는다(`scripts/src/jira/report/message.py:449-453`).
   - 12월 보고는 메시지 3건이다(DC-14).
 - L1: `tests/jira/test_report.py`의 묶음 수와 길이 테스트
 - L1: `test_collect_skips_test_tickets`(`tests/jira/test_report.py:790`)
 - L2: 실행자는 보고 모드를 `month=2026-09`로 수동 실행하고 아래를 확인한다.
   - 팀장 채널에 월간, 분기 메시지 2건이 옴
-  - 메시지마다 40줄, 줄마다 50자 이내
+  - 줄마다 50자 이내
+  - 팀원별 검수 결과 표의 담당자가 Jira에서 대상 달에 담당 ticket이 있는 담당자와 같음
   - Slack 멘션(`<@`)이 없음
 - L2: 실행자는 시험 ticket을 만든 달로 보고 모드를 실행한다.
   - 시험 ticket이 집계에서 빠지는지 확인한다.

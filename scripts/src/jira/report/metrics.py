@@ -548,8 +548,8 @@ def business_days(start: dt.datetime, end: dt.datetime) -> int:
     return days
 
 
-def lead_wait(tickets: Iterable[Ticket], end: dt.datetime) -> tuple[int, int]:
-    """ready-to-done ticket 지표: end 시각에 ready-to-done인 ticket 수와 진입 뒤 가장 오래 머문 영업일 수.
+def lead_wait_tickets(tickets: Iterable[Ticket], end: dt.datetime) -> list[tuple[Ticket, int]]:
+    """ready-to-done ticket 목록: end 시각에 ready-to-done인 ticket과 진입 뒤 머문 영업일 수.
 
     진입은 end 전 마지막 ready-to-done 진입이다. 진입 기록이 없으면 만든 시각부터 센다. end 뒤에 만든 ticket은 뺀다.
 
@@ -558,15 +558,29 @@ def lead_wait(tickets: Iterable[Ticket], end: dt.datetime) -> tuple[int, int]:
         end: 세는 끝 시각. Report는 대상 기간 끝과 실행 시각 중 이른 시각을 넘긴다.
 
     Returns:
-        (ticket 수, 최장 영업일 수). ticket이 없으면 (0, 0).
+        (ticket, 영업일 수) 목록. 영업일 수가 큰 순이고, 같으면 ticket 키 순(짧은 키, 사전 순)이다.
     """
-    days: list[int] = []
+    rows: list[tuple[Ticket, int]] = []
     for t in tickets:
         if (t.created is not None and t.created >= end) or not is_status(state_at(t, end), READY_STATUS):
             continue
         entry = next((c.at for c in reversed(t.changes) if c.at < end and is_status(c.dst, READY_STATUS)), t.created)
-        days.append(business_days(entry, end) if entry else 0)
-    return len(days), max(days, default=0)
+        rows.append((t, business_days(entry, end) if entry else 0))
+    return sorted(rows, key=lambda r: (-r[1], len(r[0].key), r[0].key))
+
+
+def lead_wait(tickets: Iterable[Ticket], end: dt.datetime) -> tuple[int, int]:
+    """ready-to-done ticket 지표: end 시각에 ready-to-done인 ticket 수와 진입 뒤 가장 오래 머문 영업일 수.
+
+    Args:
+        tickets: ticket 기록.
+        end: 세는 끝 시각(lead_wait_tickets와 같다).
+
+    Returns:
+        (ticket 수, 최장 영업일 수). ticket이 없으면 (0, 0).
+    """
+    rows = lead_wait_tickets(tickets, end)
+    return len(rows), max((days for _, days in rows), default=0)
 
 
 def lead_confirm_minutes(tickets: Iterable[Ticket], sp: Span, lead: str) -> list[float]:
@@ -603,7 +617,7 @@ def lead_confirm_minutes(tickets: Iterable[Ticket], sp: Span, lead: str) -> list
 
 
 def member_rows(tickets: list[Ticket], sp: Span, include: Iterable[str] = ()) -> list[MemberRow]:
-    """팀원별 절의 담당자별 값. 담당자가 없는 ticket은 세지 않는다.
+    """팀원별 검수 결과 절의 담당자별 값. 담당자가 없는 ticket은 세지 않는다.
 
     기간에 기록이 있는 담당자만 넣는다. 기록: 기존 ticket이나 새 ticket(ticket_overview, 기준 시각은 기간 첫날),
     첫 검수 comment, request 전환, 판정된 R4 행. include의 담당자는 기록이 없어도 넣는다.

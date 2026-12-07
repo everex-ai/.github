@@ -31,6 +31,10 @@ class JiraReader(Protocol):
         """jira-doc 기록(issue property ai-doc-agent)을 돌려준다."""
         ...
 
+    def site_url(self) -> str:
+        """ticket 링크(`<site>/browse/<키>`)에 쓰는 Jira 사이트 주소를 돌려준다. 알 수 없으면 빈 문자열."""
+        ...
+
 
 class SummaryLike(Protocol):
     """Summary 탭 기록 객체(scripts/src/common/github.py의 Summary). 이 모듈은 extra만 사용한다."""
@@ -173,7 +177,7 @@ class Overview:
 
 @dataclass
 class MemberRow:
-    """팀원별 절의 담당자 한 명(member_rows의 결과)."""
+    """팀원별 검수 결과 절의 담당자 한 명(member_rows의 결과)."""
 
     aid: str  # 담당자 Jira accountId
     name: str
