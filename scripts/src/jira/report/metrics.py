@@ -25,7 +25,7 @@ from src.jira.report.model import (
 from src.jira.report.parse import VERDICT_KO, is_status
 from src.jira.report.period import _in
 from src.jira.report.status import CLOSED_STATUSES, DONE_STATUS, IN_PROGRESS, STATUS_ORDER
-from src.jira.report.text import _pct, _usd
+from src.jira.report.text import _capped_wrap, _link, _usd, check_name
 
 KR_TYPE = "KR"  # 분기 묶음에서 상위 ticket으로 묶는 work type
 DELIVERABLES_RE = re.compile(
@@ -184,41 +184,52 @@ def _rank(item: tuple[str, int]) -> tuple[int, str]:
 
 
 def followup(
-    prev: dict[str, Candidate], tickets: list[Ticket], cur_sp: Span, prev_sp: Span
-) -> list[tuple[str, str, list[str]]]:
-    """지난달 후보의 개선 여부를 정한다.
+    prev: dict[str, Candidate], tickets: list[Ticket], cur_sp: Span, site: str = ""
+) -> list[tuple[str, list[tuple[str, str, bool]]]]:
+    """지난달 후보마다 지난달 지적 항목의 이번 달 개선 여부를 정한다.
 
-    판단 불가: 이번 달 그 담당자 ticket의 검수 comment가 없음. 재발: 지난달 조건 B의 검사 ID 중 하나가 이번 달에
-    다시 ❌. 개선: 재발이 없고 그 담당자의 첫 검수 통과율이 지난달보다 높음. 유지: 그 밖의 경우(두 달 중 첫 검수
-    comment가 없는 달이 있어 비교할 수 없는 경우 포함).
+    항목: 조건 B는 지난달 지적한 검사마다 하나("{검사 이름}: ❌ n회"), 조건 A는 지난달 반려 ticket을 모아 하나다
+    (항목은 조건 B, A 순). 검사 이름은 check_name이고 줄이지 않는다.
+    조건 A 항목의 지난달 지적은 한 줄에 다 못 적으면 뒤 ticket을 "외 n개"로 줄인다.
+    조건 B 항목은 그 담당자의 이번 달 ❌ 횟수(검수 comment와 문서화 리뷰 comment, 후보 조건 B와 같은 범위)가 0이면
+    ✅, 1 이상이면 ❌다. 조건 A 항목은 이번 달 그 담당자 ticket 중 반려가 CANDIDATE_MIN회 이상인 ticket이 없으면 ✅,
+    있으면 ❌이고 반려가 가장 많은 ticket 하나를 적는다(같으면 짧은 키, 사전 순).
+    이번 달 그 담당자 ticket에 검수 comment와 문서화 리뷰 comment가 둘 다 없으면 항목마다 ✅, ❌ 대신
+    "-(이번 달 검수 없음)"을 적는다. 조건 A의 반려는 검수 comment와 상관없이 ready-to-done에서 In Progress로의 전환이다.
 
     Args:
         prev: 지난달 후보(candidates의 결과).
         tickets: ticket 기록.
         cur_sp: 이번 달.
-        prev_sp: 지난달.
+        site: Jira 사이트 주소. 있으면 ticket 키에 링크를 걸고, 비면 키만 적는다. 한 줄 길이는 링크 문법을 뺀 값이다.
 
     Returns:
-        (담당자 이름, 결과 값, 근거 줄 목록) 목록.
+        (담당자 이름, [(지난달 지적, 이번 달 결과, 검사 항목 여부), ...]) 목록. prev의 키 순서다. 검사 항목(조건 B)은
+        검사 이름을 줄이지 않으므로 줄을 감싸지 않는다.
     """
-    out: list[tuple[str, str, list[str]]] = []
+    out: list[tuple[str, list[tuple[str, str, bool]]]] = []
     for aid, cand in prev.items():
         mine = [t for t in tickets if t.assignee_id == aid]
-        reviews = comments_in(mine, cur_sp, docs=False)
-        if not reviews:
-            out.append((cand.name, "판단 불가", ["이번 달 검수 comment 0건"]))
-            continue
+        seen = bool(comments_in(mine, cur_sp))
         fails = fail_counts(mine, cur_sp)
-        again = [(cid, fails[cid]) for cid, _ in cand.failed if fails[cid]]
-        if again:
-            out.append((cand.name, "재발", [f"이번 달 {cid} ❌ {n}회" for cid, n in again]))
-            continue
-        cp, cn = pass_count(first_reviews(mine, cur_sp))
-        pp, pn = pass_count(first_reviews(mine, prev_sp))
-        result = "개선" if cn and pn and cp * pn > pp * cn else "유지"
-        out.append(
-            (cand.name, result, [f"지난달 첫 검수 통과율 {_pct(pp, pn)}", f"이번 달 첫 검수 통과율 {_pct(cp, cn)}"])
-        )
+        items: list[tuple[str, str, bool]] = []
+        for cid, n in cand.failed:
+            result = f"이번 달 {fails[cid]}회 {'❌' if fails[cid] else '✅'}" if seen else "-(이번 달 검수 없음)"
+            items.append((f"{check_name(cid)}: ❌ {n}회", result, True))
+        if cand.rejected:
+            now = sorted(
+                ((n, t.key) for t in mine if (n := rejections(t, cur_sp)) >= CANDIDATE_MIN),
+                key=lambda x: (-x[0], len(x[1]), x[1]),
+            )
+            if not seen:
+                result = "-(이번 달 검수 없음)"
+            elif now:
+                result = f"이번 달 {_link(site, now[0][1])} 반려 {now[0][0]}회 ❌"
+            else:
+                result = f"이번 달 반려 {CANDIDATE_MIN}회 이상 ticket 없음 ✅"
+            left = _capped_wrap([f"{_link(site, key)} 반려 {n}회" for key, n in cand.rejected], 1, unit="개")[0]
+            items.append((left, result, False))
+        out.append((cand.name, items))
     return out
 
 
@@ -467,8 +478,12 @@ def ticket_overview(tickets: Iterable[Ticket], sp: Span, month_start: dt.datetim
     """대상 기간의 ticket 현황.
 
     기존 ticket: month_start 전에 만들어졌고(만든 시각이 없으면 전으로 봄) month_start의 상태(state_at)가 진행
-    상태인 ticket. 업데이트(updated_in)가 없는 기존 ticket은 대상 기간 끝의 상태(state_at, _status_name의 표기)별로
-    센다. 새 ticket: 대상 기간에 만들어진 ticket. 지금 상태별로 센다.
+    상태인 ticket. 새 ticket: 대상 기간에 만들어진 ticket. 두 종류 모두 대상 기간 끝의 상태(state_at, _status_name의
+    표기)로 done, 진행 상태(done, Backlog, Deleted가 아님), 그 밖(Backlog 등)으로 나눈다. 업데이트(updated_in)가
+    있는 기존 ticket은 끝 상태가 진행 상태일 때 updated_open에 센다. 업데이트가 없는 기존 ticket은 끝 상태별로
+    idle에 센다. 기존 ticket도 새 ticket도 아닌 ticket(월초에 done, Backlog 등)이 끝에 진행 상태이면 reopened에 센다.
+    끝 상태가 진행 상태인 ticket 수(Overview.carry)는 다음 달 ticket_overview의 existing과 같다.
+    기존 ticket은 수와 함께 묶음별 ticket 목록(done_list, updated_list, idle_list, closed_list)도 담는다.
 
     Args:
         tickets: ticket 기록.
@@ -480,17 +495,39 @@ def ticket_overview(tickets: Iterable[Ticket], sp: Span, month_start: dt.datetim
     """
     ov = Overview()
     for t in tickets:
+        end = state_at(t, sp[1])
+        name, done, is_open = _status_name(end), is_status(end, DONE_STATUS), is_progress(end)
         if t.created is not None and _in(t.created, sp):
-            ov.new[_status_name(t.status)] += 1
+            ov.new[name] += 1
+            if done:
+                ov.new_done += 1
+            elif is_open:
+                ov.new_open[name] += 1
+            else:
+                ov.new_closed[name] += 1
             continue
-        if (t.created is not None and t.created >= month_start) or not is_progress(state_at(t, month_start)):
+        if t.created is not None and t.created >= month_start:
+            continue
+        if not is_progress(state_at(t, month_start)):
+            ov.reopened += is_open
             continue
         ov.existing += 1
-        if updated_in(t, sp):
+        updated = updated_in(t, sp)
+        if updated:
             ov.updated += 1
             ov.updated_done += done_in(t, sp)
+        if done:
+            ov.existing_done += 1
+            ov.done_list.append(t)
+        elif not is_open:
+            ov.existing_closed[name] += 1
+            ov.closed_list.append(t)
+        elif updated:
+            ov.updated_open += 1
+            ov.updated_list.append(t)
         else:
-            ov.idle[_status_name(state_at(t, sp[1]))] += 1
+            ov.idle[name] += 1
+            ov.idle_list.append(t)
     return ov
 
 
@@ -548,8 +585,8 @@ def business_days(start: dt.datetime, end: dt.datetime) -> int:
     return days
 
 
-def lead_wait(tickets: Iterable[Ticket], end: dt.datetime) -> tuple[int, int]:
-    """ready-to-done ticket 지표: end 시각에 ready-to-done인 ticket 수와 진입 뒤 가장 오래 머문 영업일 수.
+def lead_wait_tickets(tickets: Iterable[Ticket], end: dt.datetime) -> list[tuple[Ticket, int]]:
+    """ready-to-done ticket 목록: end 시각에 ready-to-done인 ticket과 진입 뒤 머문 영업일 수.
 
     진입은 end 전 마지막 ready-to-done 진입이다. 진입 기록이 없으면 만든 시각부터 센다. end 뒤에 만든 ticket은 뺀다.
 
@@ -558,15 +595,29 @@ def lead_wait(tickets: Iterable[Ticket], end: dt.datetime) -> tuple[int, int]:
         end: 세는 끝 시각. Report는 대상 기간 끝과 실행 시각 중 이른 시각을 넘긴다.
 
     Returns:
-        (ticket 수, 최장 영업일 수). ticket이 없으면 (0, 0).
+        (ticket, 영업일 수) 목록. 영업일 수가 큰 순이고, 같으면 ticket 키 순(짧은 키, 사전 순)이다.
     """
-    days: list[int] = []
+    rows: list[tuple[Ticket, int]] = []
     for t in tickets:
         if (t.created is not None and t.created >= end) or not is_status(state_at(t, end), READY_STATUS):
             continue
         entry = next((c.at for c in reversed(t.changes) if c.at < end and is_status(c.dst, READY_STATUS)), t.created)
-        days.append(business_days(entry, end) if entry else 0)
-    return len(days), max(days, default=0)
+        rows.append((t, business_days(entry, end) if entry else 0))
+    return sorted(rows, key=lambda r: (-r[1], len(r[0].key), r[0].key))
+
+
+def lead_wait(tickets: Iterable[Ticket], end: dt.datetime) -> tuple[int, int]:
+    """ready-to-done ticket 지표: end 시각에 ready-to-done인 ticket 수와 진입 뒤 가장 오래 머문 영업일 수.
+
+    Args:
+        tickets: ticket 기록.
+        end: 세는 끝 시각(lead_wait_tickets와 같다).
+
+    Returns:
+        (ticket 수, 최장 영업일 수). ticket이 없으면 (0, 0).
+    """
+    rows = lead_wait_tickets(tickets, end)
+    return len(rows), max((days for _, days in rows), default=0)
 
 
 def lead_confirm_minutes(tickets: Iterable[Ticket], sp: Span, lead: str) -> list[float]:
@@ -603,7 +654,7 @@ def lead_confirm_minutes(tickets: Iterable[Ticket], sp: Span, lead: str) -> list
 
 
 def member_rows(tickets: list[Ticket], sp: Span, include: Iterable[str] = ()) -> list[MemberRow]:
-    """팀원별 절의 담당자별 값. 담당자가 없는 ticket은 세지 않는다.
+    """팀원별 검수 결과 절의 담당자별 값. 담당자가 없는 ticket은 세지 않는다.
 
     기간에 기록이 있는 담당자만 넣는다. 기록: 기존 ticket이나 새 ticket(ticket_overview, 기준 시각은 기간 첫날),
     첫 검수 comment, request 전환, 판정된 R4 행. include의 담당자는 기록이 없어도 넣는다.
