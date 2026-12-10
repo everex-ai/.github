@@ -123,3 +123,88 @@ def test_collect_issue_skips_non_target_type_and_subtask(jci, monkeypatch, tmp_p
     assert jci.collect_issue(TypeOnlyJira(issuetype), "INNO-60", "https://example.atlassian.net", "", "review") is None
     assert not (tmp_path / "ctx").exists()
     assert "INNO-60: work type" in capsys.readouterr().out
+
+
+class ScanJira:
+    """search()와 changelog()만 있는 가짜 Jira. search 호출마다 (jql, fields)를 기록한다."""
+
+    def __init__(self, parents: list[dict], subtasks: list[dict]) -> None:
+        self.parents = parents
+        self.subtasks = subtasks
+        self.calls: list[tuple[str, list[str]]] = []
+        self.limits: list[int | None] = []
+
+    def search(self, jql: str, fields: list[str], limit: int | None = None) -> list[dict]:
+        """첫 호출에는 상위 ticket, 둘째 호출에는 sub-task를 돌려준다. limit도 기록한다."""
+        self.calls.append((jql, fields))
+        self.limits.append(limit)
+        return self.parents if len(self.calls) == 1 else self.subtasks
+
+    def changelog(self, key: str) -> list[dict]:
+        """빈 변경 이력을 돌려준다."""
+        return []
+
+
+def _parent(key: str) -> dict:
+    return {
+        "key": key,
+        "fields": {
+            "issuetype": {"name": "Task"},
+            "status": {"name": "In Progress"},
+            "created": "2026-09-01T10:00:00.000+0900",
+        },
+    }
+
+
+def _subtask(key: str, parent: str, updated: str) -> dict:
+    return {"key": key, "fields": {"parent": {"key": parent}, "updated": updated}}
+
+
+def test_collect_scan_saves_subtask_updated_per_parent(jci, monkeypatch, tmp_path):
+    """sub-task 검색 결과가 상위 ticket별 subtaskUpdated(정렬)로 저장되고, sub-task가 없으면 빈 목록이다."""
+    monkeypatch.setattr(jci, "CTX", tmp_path / "ctx")
+    j = ScanJira(
+        [_parent("INNO-1"), _parent("INNO-2")],
+        [
+            _subtask("INNO-11", "INNO-1", "2026-09-20T10:00:00.000+0900"),
+            _subtask("INNO-12", "INNO-1", "2026-09-10T10:00:00.000+0900"),
+        ],
+    )
+    jci.collect_scan(j, "INNO", "https://example.atlassian.net")
+    one = json.loads((tmp_path / "ctx" / "_scan" / "INNO-1.json").read_text(encoding="utf-8"))
+    two = json.loads((tmp_path / "ctx" / "_scan" / "INNO-2.json").read_text(encoding="utf-8"))
+    assert one["subtaskUpdated"] == ["2026-09-10T10:00:00.000+0900", "2026-09-20T10:00:00.000+0900"]
+    assert two["subtaskUpdated"] == []
+
+
+def test_collect_scan_subtask_query_uses_parent_keys(jci, monkeypatch, tmp_path):
+    """두 번째 검색의 JQL은 `parent in (...)`이고 상위 키를 모두 담으며, 필드는 parent와 updated다."""
+    monkeypatch.setattr(jci, "CTX", tmp_path / "ctx")
+    j = ScanJira([_parent("INNO-1"), _parent("INNO-2")], [])
+    jci.collect_scan(j, "INNO", "https://example.atlassian.net")
+    assert len(j.calls) == 2
+    jql, fields = j.calls[1]
+    assert jql == "parent in (INNO-1, INNO-2) ORDER BY updated DESC"
+    assert fields == ["parent", "updated"]
+    assert j.limits[1] == jci.SUBTASK_SEARCH_LIMIT
+
+
+def test_collect_scan_without_parents_skips_subtask_search(jci, monkeypatch, tmp_path):
+    """상위 ticket이 0개이면 search는 한 번만 불리고 scan 파일을 만들지 않는다."""
+    monkeypatch.setattr(jci, "CTX", tmp_path / "ctx")
+    j = ScanJira([], [])
+    jci.collect_scan(j, "INNO", "https://example.atlassian.net")
+    assert len(j.calls) == 1
+    assert not (tmp_path / "ctx").exists()
+
+
+def test_collect_scan_warns_when_subtask_search_hits_limit(jci, monkeypatch, tmp_path, capsys):
+    """sub-task 검색 결과가 상한 이상이면 stderr에 경고를 출력하고, 미만이면 경고가 없다."""
+    monkeypatch.setattr(jci, "CTX", tmp_path / "ctx")
+    monkeypatch.setattr(jci, "SUBTASK_SEARCH_LIMIT", 2)
+    below = [_subtask("INNO-11", "INNO-1", "2026-09-20T10:00:00.000+0900")]
+    jci.collect_scan(ScanJira([_parent("INNO-1")], below), "INNO", "https://example.atlassian.net")
+    assert "sub-task 검색이 상한" not in capsys.readouterr().err
+    at_limit = below + [_subtask("INNO-12", "INNO-1", "2026-09-10T10:00:00.000+0900")]
+    jci.collect_scan(ScanJira([_parent("INNO-1")], at_limit), "INNO", "https://example.atlassian.net")
+    assert "[collect] alerts: sub-task 검색이 상한 2개에 닿음" in capsys.readouterr().err

@@ -846,6 +846,49 @@ def test_stale_alert_message_and_stop_detail(jp, tmp_path):
     assert stale["message"].count(". ") == 1 and stale["message"].endswith("필요")
 
 
+def _run_in_progress_scan(jp, tmp_path, **extra):
+    """In Progress이고 기존 활동이 2026-09-02인 상위 ticket의 알림 목록을 돌려준다. now는 2026-09-29(화)."""
+    now = dt.datetime(2026, 9, 29, 9, 0, tzinfo=dt.timezone(dt.timedelta(hours=9)))
+    scan = {
+        "key": "INNO-41",
+        "type": "Task",
+        "status": "In Progress",
+        "created": "2026-09-01T10:00:00.000+0900",
+        "humanComments": [],
+        "statusChanges": [{"created": "2026-09-02T10:00:00.000+0900", "to": "In Progress"}],
+        **extra,
+    }
+    p = tmp_path / "INNO-41.json"
+    p.write_text(json.dumps(scan), encoding="utf-8")
+    jp.run_scan(p, now)
+    return json.loads((tmp_path / "INNO-41.alerts.json").read_text(encoding="utf-8"))["alerts"]
+
+
+def test_stale_alert_skipped_when_subtask_updated_within_3_business_days(jp, tmp_path):
+    """A1: 상위 ticket의 기존 활동이 오래되어도 sub-task가 3영업일 전에 갱신되었으면 알림이 없다."""
+    alerts = _run_in_progress_scan(jp, tmp_path, subtaskUpdated=["2026-09-24T10:00:00.000+0900"])
+    assert alerts == []
+
+
+def test_stale_alert_counts_from_subtask_updated(jp, tmp_path):
+    """A1: sub-task 갱신이 상위 ticket 활동보다 늦으면 경과일을 sub-task 갱신 시각부터 센다."""
+    alerts = _run_in_progress_scan(
+        jp, tmp_path, subtaskUpdated=["2026-09-10T10:00:00.000+0900", "2026-09-22T10:00:00.000+0900"]
+    )
+    assert [a["check"] for a in alerts] == ["A1"]
+    assert alerts[0]["detail"] == "활동 없이 5영업일"
+    assert alerts[0]["code"] == "STALE:2026-09-22"
+    assert "sub-task 갱신" in alerts[0]["message"]
+
+
+def test_stale_alert_without_subtask_updated_key_is_unchanged(jp, tmp_path):
+    """A1: subtaskUpdated 키가 없거나 빈 목록이면 기존처럼 In Progress 전환 시각부터 센다."""
+    no_key = _run_in_progress_scan(jp, tmp_path)
+    empty = _run_in_progress_scan(jp, tmp_path, subtaskUpdated=[])
+    assert no_key == empty
+    assert no_key[0]["detail"] == "활동 없이 19영업일"
+
+
 def test_weekly_message_elapsed_phrases_and_no_url_link(jp, jsl, tmp_path):
     """run_scan이 만든 알림으로 만든 주간 점검 메시지의 경과 문구 3종. URL이 없으면 링크 없이 "키 제목"을 적는다."""
     now = dt.datetime(2026, 9, 29, 9, 0, tzinfo=dt.timezone(dt.timedelta(hours=9)))
@@ -1469,7 +1512,7 @@ class ScanJira:
     def __init__(self, comments):
         self.comments = comments
 
-    def search(self, jql, fields):
+    def search(self, jql, fields, limit=None):
         f = {"summary": "라벨 재수집", "status": {"name": "Backlog"}, "issuetype": {"name": "Task"}}
         return [{"key": "INNO-40", "fields": f | {"comment": {"comments": self.comments}}}]
 
