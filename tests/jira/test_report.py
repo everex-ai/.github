@@ -153,9 +153,10 @@ def human(when: str, who: dict = KIM) -> dict:
     return {"created": ts(when), "author": who, "body": "진행 상황 공유"}
 
 
-def subtask(key: str, parent: str, when: str) -> dict:
-    """sub-task 검색 결과 항목."""
-    return {"key": key, "fields": {"parent": {"key": parent}, "created": ts(when)}}
+def subtask(key: str, parent: str, when: str, changelog: list[dict] = (), comments: list[dict] = ()) -> dict:
+    """sub-task 검색 결과 항목. changelog, comments는 FakeJira가 그 sub-task의 변경 이력과 comment로 돌려준다."""
+    item = {"key": key, "fields": {"parent": {"key": parent}, "created": ts(when)}}
+    return item | {"changelog": list(changelog), "comments": list(comments)}
 
 
 def checks(**results: str) -> list[dict]:
@@ -219,11 +220,15 @@ class FakeJira:
             return self.subtasks
         return [{"key": k, "fields": {f: t["fields"].get(f) for f in fields}} for k, t in self.tickets.items()]
 
+    def _record(self, key: str) -> dict:
+        """key의 ticket 또는 sub-task 기록."""
+        return self.tickets.get(key) or next(s for s in self.subtasks if s["key"] == key)
+
     def changelog(self, key: str) -> list[dict]:
-        return self.tickets[key]["changelog"]
+        return self._record(key)["changelog"]
 
     def comments(self, key: str) -> list[dict]:
-        return self.tickets[key]["comments"]
+        return self._record(key)["comments"]
 
     def prop_get(self, key: str) -> dict:
         return {"lastVerdict": "pass", "runs": self.tickets[key]["runs"]}
@@ -868,7 +873,7 @@ def test_bundles_by_month_and_empty_data(rp_period, rp_message, rp_run, m):
     sub_day = (sp[0] - rp_message.dt.timedelta(days=1)).date().isoformat()
     assert fake.searches[1] == (
         "project = INNO AND issuetype in subTaskIssueTypes() "
-        f'AND created >= "{sub_day}" AND created < "{(sp[1] + rp_message.dt.timedelta(days=1)).date().isoformat()}"',
+        f'AND updated >= "{sub_day}" AND created < "{(sp[1] + rp_message.dt.timedelta(days=1)).date().isoformat()}"',
         ["parent", "created"],
     )
     assert summ.extra and summ.rows == []
@@ -967,6 +972,33 @@ def test_ticket_overview_update_records_and_causes(rp_period, rp_fetch, rp_metri
     # PR 검색이 실패하면(PR 시각 없음) PR 추가만 있는 ticket은 업데이트 없음
     rp_fetch.attach_updates(tickets, {}, {})
     assert not rp_metrics.updated_in(by_key["INNO-5"], sp)
+
+
+def test_subtask_records_count_as_parent_update(rp_period, rp_fetch, rp_metrics, ja):
+    """sub-task 생성뿐 아니라 기간 안의 사람 comment, 상태 변경, description 수정도 상위 ticket 업데이트로 셈.
+
+    sub-task의 agent comment와 기간 밖 기록은 세지 않는다.
+    """
+    old = "2026-10-01T09:00"
+    specs = {k: ticket(created=old, status="In Progress") for k in ("C", "S", "D", "AGENT", "OUT", "NONE")}
+    tickets = load(rp_fetch, specs)
+    by_key = {t.key: t for t in tickets}
+    subs = [
+        subtask("C-1", "C", old, comments=[human("2026-12-03T10:00")]),
+        subtask("S-1", "S", old, changelog=[change("2026-12-04T10:00", "To Do", "In Progress")]),
+        subtask("D-1", "D", old, changelog=[desc_edit("2026-12-05T10:00")]),
+        subtask("AGENT-1", "AGENT", old, comments=[review(ja, "2026-12-03T10:00", "pass", checks(T1="pass"))]),
+        subtask("OUT-1", "OUT", old, comments=[human("2026-11-30T23:59")], changelog=[desc_edit("2027-01-02T10:00")]),
+    ]
+    sp = month(rp_period, "2026-12")
+    j = FakeJira({}, subs)
+    rp_fetch.attach_updates(tickets, rp_fetch.fetch_subtasks(j, "INNO", sp[0].date(), sp[1].date()), {})
+    for key in ("C", "S", "D"):
+        assert rp_metrics.updated_in(by_key[key], sp), key
+    for key in ("AGENT", "OUT", "NONE"):
+        assert not rp_metrics.updated_in(by_key[key], sp), key
+    # 기간 시작 전날부터 갱신된 sub-task 중 기간 끝 다음 날 전에 만들어진 것을 찾는다
+    assert 'updated >= "2026-11-30"' in j.jql[-1] and 'created < "2027-01-02"' in j.jql[-1]
 
 
 def test_max_request_count_and_members(rp_period, rp_fetch, rp_metrics, ja):

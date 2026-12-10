@@ -108,7 +108,7 @@ class Ticket:
     runs: list[Run] = field(default_factory=list)
     human_comment_at: list[dt.datetime] = field(default_factory=list)  # 사람 comment(agent comment 제외) 작성 시각
     description_edit_at: list[dt.datetime] = field(default_factory=list)  # 변경 이력의 description 항목 시각
-    subtask_at: list[dt.datetime] = field(default_factory=list)  # 하위 sub-task 생성 시각(attach_updates가 채움)
+    subtask_at: list[dt.datetime] = field(default_factory=list)  # 하위 sub-task 기록 시각(attach_updates)
     pr_at: list[dt.datetime] = field(default_factory=list)  # 제목에 ticket 키가 있는 PR 생성 시각(attach_updates)
 
 

@@ -449,7 +449,7 @@ def state_at(t: Ticket, when: dt.datetime) -> str:
 def updated_in(t: Ticket, sp: Span) -> bool:
     """기간 안에 업데이트 기록이 하나 이상 있는지.
 
-    업데이트 기록은 사람 comment, description 수정, 상태 변경, sub-task 생성, PR 생성이다.
+    업데이트 기록은 사람 comment, description 수정, 상태 변경, sub-task 기록(fetch_subtasks), PR 생성이다.
     PR 검색이 실패했으면 pr_at이 비어 PR 생성은 세지 않는다.
 
     Args:

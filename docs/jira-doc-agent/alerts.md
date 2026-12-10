@@ -462,7 +462,9 @@ jira-doc의 알림은 즉시, 주간, 월간, 분기, 연간의 다섯 주기로
     - jira-doc이 고치는 결과 산출물 구역은 사람의 업데이트로 세지 않는다.
     - jira-doc 계정이 팀장 계정이라 수정한 사람으로는 구분할 수 없다.
   - 상태 변경
-  - sub-task 추가
+  - sub-task 기록: sub-task 생성, 사람 comment, 상태 변경, description 수정
+    - 사람 comment와 description 수정은 위 두 항목과 같은 기준으로 센다.
+    - 근거: `scripts/src/jira/report/fetch.py`의 `fetch_subtasks`
   - PR 추가(제목에 ticket 키가 있는 PR 생성)
     - PR 검색이 실패하면 PR 추가는 업데이트에서 빼고 메시지에 한 줄로 알린다.
 - 업데이트 없는 기존 ticket은 대상 기간 끝의 상태 이름별로 센다.
