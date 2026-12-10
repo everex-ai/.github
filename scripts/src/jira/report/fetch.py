@@ -136,8 +136,11 @@ def collect(j: JiraReader, jql: str) -> list[Ticket]:
 
 
 def fetch_subtasks(j: JiraReader, project: str, since: dt.date, until: dt.date) -> dict[str, list[dt.datetime]]:
-    """since부터 until 전까지 만들어진 sub-task를 Jira 검색 한 번으로 읽어 상위 ticket 키별 생성 시각으로 묶는다.
+    """대상 기간에 기록이 있을 수 있는 sub-task를 읽어 상위 ticket 키별 기록 시각으로 묶는다.
 
+    기록은 sub-task 생성, 사람 comment(agent comment 제외), 상태 변경, description 수정(description_edits)이다.
+    until 전에 만들어졌고 since 뒤에 갱신(updated)된 sub-task를 Jira 검색 한 번으로 찾고, 찾은 sub-task마다 변경
+    이력과 comment를 읽는다. updated는 마지막 갱신 시각뿐이라 기간 안의 기록인지 알 수 없어서다.
     JQL의 날짜는 API 계정의 시간대로 해석되므로 build_jql처럼 하루 앞선 날부터 찾는다. 기간 판정은 시각으로 다시 한다.
 
     Args:
@@ -147,22 +150,25 @@ def fetch_subtasks(j: JiraReader, project: str, since: dt.date, until: dt.date) 
         until: 대상 기간 다음 날(한국 시간). 이 날 전에 만들어진 sub-task만 찾는다.
 
     Returns:
-        상위 ticket 키 -> sub-task 생성 시각 목록.
+        상위 ticket 키 -> sub-task 기록 시각 목록. 기간 밖의 시각도 담으며 updated_in이 기간으로 거른다.
     """
     day = since - dt.timedelta(days=1)
     # JQL 날짜는 API 계정의 시간대라 앞뒤로 하루씩 넓히고, 기간은 _in으로 다시 거른다
     end = until + dt.timedelta(days=1)
     jql = (
         f"project = {project} AND issuetype in subTaskIssueTypes() "
-        f'AND created >= "{day.isoformat()}" AND created < "{end.isoformat()}"'
+        f'AND updated >= "{day.isoformat()}" AND created < "{end.isoformat()}"'
     )
     out: dict[str, list[dt.datetime]] = {}
     for issue in j.search(jql, SUBTASK_FIELDS, limit=SEARCH_LIMIT):
         f = issue.get("fields") or {}
         parent = (f.get("parent") or {}).get("key") or ""
-        at = parse_ts(f.get("created"))
-        if parent and at is not None:
-            out.setdefault(parent, []).append(at)
+        if not parent:
+            continue
+        log = j.changelog(issue["key"])
+        comments = [parse_ts(c.get("created")) for c in j.comments(issue["key"]) if not is_agent_comment(c)]
+        times = [parse_ts(f.get("created")), *comments, *(c.at for c in status_changes(log)), *description_edits(log)]
+        out.setdefault(parent, []).extend(t for t in times if t is not None)
     return out
 
 
@@ -223,7 +229,7 @@ def pr_times(prs: list[dict], project: str) -> dict[str, list[dt.datetime]]:
 def attach_updates(
     tickets: list[Ticket], subtasks: dict[str, list[dt.datetime]], prs: dict[str, list[dt.datetime]]
 ) -> None:
-    """sub-task 생성 시각과 PR 생성 시각을 ticket 키로 붙인다.
+    """sub-task 기록 시각과 PR 생성 시각을 ticket 키로 붙인다.
 
     Args:
         tickets: ticket 기록. subtask_at, pr_at을 바꾼다.

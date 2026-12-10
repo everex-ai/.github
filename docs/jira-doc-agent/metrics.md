@@ -54,7 +54,7 @@
 - 실행 모드: 문서화 Agent 워크플로의 실행 방식(`docs/jira-doc-agent/README.md`의 "실행 모드" 절). 이 문서에는 아래 세 가지가 나온다.
   - 검수 모드: request 전환 때 검수 comment를 게시하는 모드
   - 주간 점검 모드: 매주 수요일에 stop 사유 comment가 없는 task와 영업일 기준 5일 이상 활동이 없는 task를 Slack 메시지 한 건으로 보고하는 모드
-    - 활동: 사람 comment, In Progress 전환, ticket 생성(`docs/jira-doc-agent/README.md`의 "스크립트가 계산하는 값" 절)
+    - 활동: 사람 comment, In Progress 전환, task 생성, sub-task 갱신(`docs/jira-doc-agent/README.md`의 "스크립트가 계산하는 값" 절)
   - 보고 모드: 매월 1일에 정기 보고 메시지를 팀장 채널로 보내는 모드
     - 팀장 채널: 팀장만 받는 Slack 채널(`docs/jira-doc-agent/alerts.md`의 "용어" 절)
 - 관찰 모드와 게이트 모드: 변수 `JIRA_DOC_GATE`가 `false`이면 관찰 모드, `true`이면 게이트 모드다(`docs/jira-doc-agent/README.md`의 "용어" 절).

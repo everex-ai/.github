@@ -188,6 +188,11 @@ jira-doc의 알림은 즉시, 주간, 월간, 분기, 연간의 다섯 주기로
 - 경과는 아래처럼 센다(`scripts/src/jira/precheck/run.py`의 `run_scan`).
   - 영업일: 토요일과 일요일을 뺀 날(`scripts/src/jira/precheck/history.py`의 `business_days_since`)
   - stop 뒤 n일: stop 전환부터 지난 시간을 24시간 단위로 세고 나머지는 버린다.
+  - 활동 없이 n영업일: 마지막 활동 다음 날부터 주간 점검 실행일까지의 영업일 수
+    - 마지막 활동: 아래 네 기록 중 가장 늦은 시각
+      - 사람 comment(jira-doc이 남긴 comment 제외), In Progress 전환, ticket 생성, sub-task 갱신
+    - sub-task 갱신: 상위 ticket에 딸린 sub-task마다의 Jira `updated` 값
+      - `scripts/src/jira/collect.py`의 `collect_scan`이 이 값을 모두 `ctx/_scan/<ticket 키>.json`의 `subtaskUpdated` 목록에 저장한다.
 
 ## 정기 보고 메시지
 
@@ -457,7 +462,9 @@ jira-doc의 알림은 즉시, 주간, 월간, 분기, 연간의 다섯 주기로
     - jira-doc이 고치는 결과 산출물 구역은 사람의 업데이트로 세지 않는다.
     - jira-doc 계정이 팀장 계정이라 수정한 사람으로는 구분할 수 없다.
   - 상태 변경
-  - sub-task 추가
+  - sub-task 기록: sub-task 생성, 사람 comment, 상태 변경, description 수정
+    - 사람 comment와 description 수정은 위 두 항목과 같은 기준으로 센다.
+    - 근거: `scripts/src/jira/report/fetch.py`의 `fetch_subtasks`
   - PR 추가(제목에 ticket 키가 있는 PR 생성)
     - PR 검색이 실패하면 PR 추가는 업데이트에서 빼고 메시지에 한 줄로 알린다.
 - 업데이트 없는 기존 ticket은 대상 기간 끝의 상태 이름별로 센다.

@@ -899,8 +899,9 @@ precheck.py는 스크립트 검사 10개와 docFacts를 계산한다(`scripts/sr
   - 주간 점검 모드에서만 계산한다.
   - 결과는 `ctx/_scan/`의 알림 파일에만 기록된다(`scripts/src/jira/precheck/run.py`의 `run_scan`).
   - CI agent가 읽는 precheck.json에는 없다.
-- A1의 "마지막 활동"은 아래 셋 중 가장 늦은 것이다(`scripts/src/jira/precheck/run.py`의 `run_scan`).
-  - 사람 comment, In Progress 전환, ticket 생성
+- A1의 "마지막 활동"은 아래 넷 중 가장 늦은 시각이다(`scripts/src/jira/precheck/run.py`의 `run_scan`).
+  - 사람 comment(jira-doc이 남긴 comment 제외), In Progress 전환, ticket 생성
+  - sub-task 갱신(sub-task의 `updated` 값)
 - A3의 기준 시각은 마지막 ready-to-done 진입 시각이다.
 - docFacts의 내용은 아래와 같다(`scripts/src/jira/precheck/history.py`의 `doc_facts`).
   - 배경 구역의 줄 수와 글자 수

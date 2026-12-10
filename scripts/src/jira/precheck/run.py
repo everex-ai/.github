@@ -106,10 +106,14 @@ def run_scan(p: Path, now: dt.datetime) -> None:
                 }
             )
 
-    # A1: In Progress에서 5영업일 이상 사람의 활동이 없으면 알림
+    # A1: In Progress에서 5영업일 이상 활동(사람 comment, In Progress 전환, ticket 생성, sub-task 갱신)이 없으면 알림
     if is_status(status, WORK_STATUS):
+        subtask_updated = [t for t in (parse_ts(u) for u in s.get("subtaskUpdated", [])) if t]
         last_activity = max(
-            [parse_ts(c["created"]) for c in s.get("humanComments", [])] + started + [parse_ts(s["created"])],
+            [parse_ts(c["created"]) for c in s.get("humanComments", [])]
+            + started
+            + [parse_ts(s["created"])]
+            + subtask_updated,
             default=None,
         )
         idle = business_days_since(last_activity, now)
@@ -119,7 +123,7 @@ def run_scan(p: Path, now: dt.datetime) -> None:
                     "code": f"STALE:{(last_activity.date() if last_activity else now.date()).isoformat()}",
                     "check": "A1",
                     "detail": f"활동 없이 {idle}영업일",
-                    "message": f"마지막 활동(사람 comment, In Progress 전환, ticket 생성 중 가장 늦은 것) 뒤 영업일(토요일과 일요일을 뺀 날) 기준 {idle}일 동안 활동 없음. 진행 상황 comment, 또는 멈춘 ticket이면 stop 전환으로 Backlog에 보내는 것 필요",
+                    "message": f"마지막 활동(사람 comment, In Progress 전환, ticket 생성, sub-task 갱신 중 가장 늦은 것) 뒤 영업일(토요일과 일요일을 뺀 날) 기준 {idle}일 동안 활동 없음. 진행 상황 comment, 또는 멈춘 ticket이면 stop 전환으로 Backlog에 보내는 것 필요",
                 }
             )
 

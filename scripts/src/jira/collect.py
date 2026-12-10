@@ -19,6 +19,7 @@ from src.jira.client import Jira
 from src.jira.wiki import is_agent_comment, section_body, sections
 
 CTX = Path("ctx")
+SUBTASK_SEARCH_LIMIT = 500  # collect_scan이 sub-task 검색에서 읽는 issue 수의 상한(Jira.search의 limit 인자)
 ISSUE_FIELDS = [
     "summary",
     "status",
@@ -665,11 +666,25 @@ def collect_scan(j: Jira, project: str, site: str) -> None:
     """누락 검사(stop 사유 comment, 활동 없음)용 요약. Done/Deleted가 아닌 모든 최상위 task.
 
     src/jira/precheck/run.py의 run_scan이 읽는다. 템플릿 누락은 Jira 전환 검증이 막으므로 description 구역과 첨부 수는 모으지 않는다.
+    sub-task의 갱신 시각(updated)은 상위 ticket별로 subtaskUpdated에 모은다. A1(활동 없음)의 마지막 활동 후보로 쓰기 위해서다.
     """
     types = ", ".join(TARGET_TYPES)
     jql = f"project = {project} AND issuetype in ({types}) AND statusCategory != Done AND status != Deleted ORDER BY created ASC"
     fields = ["summary", "status", "issuetype", "created", "updated", "assignee", "comment"]
-    for it in j.search(jql, fields):
+    items = j.search(jql, fields)
+    subtask_updated: dict[str, list[str]] = {it["key"]: [] for it in items}
+    if items:
+        # 최근 갱신 순으로 읽는다. 상한에서 잘려도 A1에 쓰는 최근 갱신 값이 남는다
+        sub_jql = f"parent in ({', '.join(subtask_updated)}) ORDER BY updated DESC"
+        subs = j.search(sub_jql, ["parent", "updated"], limit=SUBTASK_SEARCH_LIMIT)
+        if len(subs) >= SUBTASK_SEARCH_LIMIT:
+            print(f"[collect] alerts: sub-task 검색이 상한 {SUBTASK_SEARCH_LIMIT}개에 닿음", file=sys.stderr)
+        for sub in subs:
+            sf = sub.get("fields", {})
+            parent_key = (sf.get("parent") or {}).get("key")
+            if parent_key in subtask_updated and sf.get("updated"):
+                subtask_updated[parent_key].append(sf["updated"])
+    for it in items:
         key = it["key"]
         f = it.get("fields", {})
         itype = canon_type((f.get("issuetype") or {}).get("name", ""))
@@ -697,5 +712,6 @@ def collect_scan(j: Jira, project: str, site: str) -> None:
                     if c["kind"] == "human"
                 ],
                 "statusChanges": [c for c in changelog if c["field"] == "status"],
+                "subtaskUpdated": sorted(subtask_updated[key]),
             },
         )
